@@ -13,11 +13,13 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/go-chi/cors"
 
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/config"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/database"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/handler"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/httpx"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/repository"
 )
 
 func main() {
@@ -38,9 +40,22 @@ func main() {
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
+	// CORS: hanya origin frontend yang terdaftar di .env, bukan "*".
+	r.Use(cors.Handler(cors.Options{
+		AllowedOrigins:   cfg.CORSOrigins,
+		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type"},
+		AllowCredentials: true,
+		MaxAge:           300,
+	}))
 
 	health := &handler.HealthHandler{DB: db}
 	r.Get("/health", health.Health)
+
+	products := &handler.ProductHandler{Repo: &repository.ProductRepository{DB: db}}
+	r.Route("/api", func(r chi.Router) {
+		r.Get("/products", products.List)
+	})
 
 	// Rute yang tidak ada / method salah tetap pakai format respons seragam.
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {

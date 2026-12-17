@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
@@ -16,6 +17,9 @@ type Config struct {
 	DBUser string
 	DBPass string
 	DBName string
+
+	// CORSOrigins: daftar origin frontend yang boleh memanggil API.
+	CORSOrigins []string
 }
 
 // Load membaca file .env (jika ada) lalu mengisi Config dari environment.
@@ -30,6 +34,8 @@ func Load() (*Config, error) {
 		DBUser:  os.Getenv("DB_USER"),
 		DBPass:  os.Getenv("DB_PASSWORD"),
 		DBName:  getEnv("DB_NAME", "server_db"),
+
+		CORSOrigins: splitList(getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://localhost:3001")),
 	}
 
 	if cfg.DBUser == "" {
@@ -50,4 +56,15 @@ func getEnv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// splitList memecah "a, b,c" menjadi ["a","b","c"] dan membuang yang kosong.
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
