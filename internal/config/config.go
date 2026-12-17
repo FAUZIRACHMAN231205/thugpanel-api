@@ -32,6 +32,13 @@ type Config struct {
 	// Checkout
 	BaseDomain string        // domain induk subdomain pelanggan
 	InvoiceTTL time.Duration // batas waktu bayar invoice
+
+	// Midtrans
+	MidtransServerKey  string
+	MidtransSigningKey string // Signature Secret Key (verifikasi webhook)
+	MidtransProduction bool
+	MidtransSnapURL    string // override (tes); kosong = default sandbox/production
+	MidtransAPIURL     string // override (tes)
 }
 
 // Load membaca file .env (jika ada) lalu mengisi Config dari environment.
@@ -64,6 +71,11 @@ func Load() (*Config, error) {
 	cfg.CookieSecure = getEnv("COOKIE_SECURE", "false") == "true"
 	cfg.BaseDomain = strings.ToLower(getEnv("BASE_DOMAIN", "thugpanel.test"))
 	cfg.InvoiceTTL = time.Duration(getInt("INVOICE_DUE_HOURS", 24)) * time.Hour
+	cfg.MidtransServerKey = os.Getenv("MIDTRANS_SERVER_KEY")
+	cfg.MidtransSigningKey = os.Getenv("MIDTRANS_SIGNATURE_KEY")
+	cfg.MidtransProduction = getEnv("MIDTRANS_IS_PRODUCTION", "false") == "true"
+	cfg.MidtransSnapURL = os.Getenv("MIDTRANS_SNAP_URL")
+	cfg.MidtransAPIURL = os.Getenv("MIDTRANS_API_URL")
 	return cfg, nil
 }
 

@@ -37,10 +37,25 @@ DB mati (503): `{"success":false,"data":null,"error":{"code":"DB_UNAVAILABLE","m
 - `GET /health`: cek API + DB
 - `GET /api/products`: katalog produk aktif + `features` + `available_slots`
 - `POST /api/checkout` `{"name","email","phone","password","product_id","project_name"}`: buat akun client + layanan `pending` + invoice `unpaid` (satu transaksi)
+- `POST /api/invoices/{invoice_number}/pay`: buat / pakai ulang pembayaran Snap (token + redirect_url)
+- `GET /api/invoices/{invoice_number}/status`: status invoice + layanan (untuk halaman tunggu bayar)
+- `POST /api/webhooks/midtrans`: notifikasi Midtrans (log → signature → Status API → update status)
 - `POST /api/auth/login` `{"email","password"}`: set cookie `access_token`, `refresh_token` (HttpOnly) + `csrf_token`
 - `POST /api/auth/refresh`: rotasi refresh token (butuh header `X-CSRF-Token`)
 - `POST /api/auth/logout`: cabut sesi (butuh header `X-CSRF-Token`)
 - `GET /api/me`: data user yang login (cookie atau `Authorization: Bearer <access_token>`)
+
+### Pembayaran (FE-Billing)
+
+1. `POST /api/checkout` → ambil `data.payment.token`.
+2. Muat `https://app.sandbox.midtrans.com/snap/snap.js` dengan `data-client-key` = Client Key Midtrans,
+   lalu `window.snap.pay(token)`.
+3. Polling `GET /api/invoices/{invoice_number}/status` tiap 3-5 detik sampai `status` = `paid`.
+   Status bayar HANYA berubah lewat webhook, bukan dari callback popup.
+4. Kalau `data.payment` null atau popup tertutup: `POST /api/invoices/{invoice_number}/pay`.
+
+Webhook Midtrans (Dashboard > Settings > Payment > Notification URL):
+`https://<alamat-publik>/api/webhooks/midtrans`. Untuk tes lokal pakai tunnel (mis. ngrok).
 
 ### Catatan untuk frontend
 

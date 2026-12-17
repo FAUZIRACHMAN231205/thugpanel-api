@@ -22,6 +22,8 @@ import (
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/handler"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/httpx"
 	mw "github.com/FAUZIRACHMAN231205/thugpanel-api/internal/middleware"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/midtrans"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/payment"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/repository"
 )
 
@@ -70,9 +72,25 @@ func main() {
 		Cookies:  auth.Cookies{Secure: cfg.CookieSecure, AccessTTL: cfg.AccessTTL, RefreshTTL: cfg.RefreshTTL},
 	}
 
-	checkoutH := &handler.CheckoutHandler{Service: &checkout.Service{
-		DB: db, BaseDomain: cfg.BaseDomain, InvoiceTTL: cfg.InvoiceTTL,
-	}}
+	mt := midtrans.NewClient(cfg.MidtransServerKey, cfg.MidtransSigningKey, cfg.MidtransProduction, cfg.MidtransSnapURL, cfg.MidtransAPIURL)
+	if !mt.Configured() {
+		log.Println("PERINGATAN: MIDTRANS_SERVER_KEY kosong, pembayaran tidak aktif")
+	}
+	if cfg.MidtransSigningKey == "" {
+		log.Println("PERINGATAN: MIDTRANS_SIGNATURE_KEY kosong, semua webhook Midtrans akan ditolak")
+	}
+	payments := &payment.Service{DB: db, Midtrans: mt, ExpiryGrace: 15 * time.Minute}
+	paymentH := &handler.PaymentHandler{Service: payments}
+
+	checkoutH := &handler.CheckoutHandler{
+		Service:  &checkout.Service{DB: db, BaseDomain: cfg.BaseDomain, InvoiceTTL: cfg.InvoiceTTL},
+		Payments: payments,
+	}
+
+	// Pekerjaan latar: batalkan invoice yang lewat jatuh tempo tiap menit.
+	bgCtx, stopBackground := context.WithCancel(context.Background())
+	defer stopBackground()
+	go payments.RunExpiryLoop(bgCtx, time.Minute)
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(mw.CSRF)
@@ -80,6 +98,9 @@ func main() {
 		// Publik
 		r.Get("/products", products.List)
 		r.Post("/checkout", checkoutH.Checkout)
+		r.Post("/invoices/{invoice_number}/pay", paymentH.Pay)
+		r.Get("/invoices/{invoice_number}/status", paymentH.Status)
+		r.Post("/webhooks/midtrans", paymentH.MidtransWebhook)
 		r.Post("/auth/login", authH.Login)
 		r.Post("/auth/refresh", authH.Refresh)
 		r.Post("/auth/logout", authH.Logout)
