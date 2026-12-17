@@ -36,6 +36,7 @@ DB mati (503): `{"success":false,"data":null,"error":{"code":"DB_UNAVAILABLE","m
 
 - `GET /health`: cek API + DB
 - `GET /api/products`: katalog produk aktif + `features` + `available_slots`
+- `POST /api/checkout` `{"name","email","phone","password","product_id","project_name"}`: buat akun client + layanan `pending` + invoice `unpaid` (satu transaksi)
 - `POST /api/auth/login` `{"email","password"}`: set cookie `access_token`, `refresh_token` (HttpOnly) + `csrf_token`
 - `POST /api/auth/refresh`: rotasi refresh token (butuh header `X-CSRF-Token`)
 - `POST /api/auth/logout`: cabut sesi (butuh header `X-CSRF-Token`)
