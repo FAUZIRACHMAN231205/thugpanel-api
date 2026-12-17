@@ -44,6 +44,10 @@ DB mati (503): `{"success":false,"data":null,"error":{"code":"DB_UNAVAILABLE","m
 - `POST /api/auth/refresh`: rotasi refresh token (butuh header `X-CSRF-Token`)
 - `POST /api/auth/logout`: cabut sesi (butuh header `X-CSRF-Token`)
 - `GET /api/me`: data user yang login (cookie atau `Authorization: Bearer <access_token>`)
+- `GET /api/services`, `GET /api/services/{id}`: layanan milik user yang login
+- `GET /api/invoices`: invoice milik user yang login
+- `GET|POST /api/services/{id}/databases`, `DELETE /api/services/{id}/databases/{dbId}`: database MySQL pelanggan shared hosting (`{"name":"web"}` → `u1001_web`; password ditampilkan sekali)
+- `POST /api/services/{id}/power` `{"action":"start|stop|restart"}`: VPS (agent tiruan sampai tahap 8)
 
 ### Pembayaran (FE-Billing)
 

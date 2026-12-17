@@ -15,11 +15,14 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/agent"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/auth"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/checkout"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/client"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/config"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/database"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/handler"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/hostingdb"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/httpx"
 	mw "github.com/FAUZIRACHMAN231205/thugpanel-api/internal/middleware"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/midtrans"
@@ -87,6 +90,19 @@ func main() {
 		Payments: payments,
 	}
 
+	clientSvc := &client.Service{DB: db, Agent: agent.Mock{}}
+	if cfg.HostingDBDSN != "" {
+		hdb, err := database.Connect(cfg.HostingDBDSN)
+		if err != nil {
+			log.Fatalf("hosting db: %v", err)
+		}
+		defer hdb.Close()
+		clientSvc.Databases = &hostingdb.Provisioner{DB: hdb, Host: cfg.HostingDBHost}
+	} else {
+		log.Println("PERINGATAN: HOSTING_DB_DSN kosong, fitur buat/hapus database pelanggan nonaktif")
+	}
+	clientH := &handler.ClientHandler{Service: clientSvc}
+
 	// Pekerjaan latar: batalkan invoice yang lewat jatuh tempo tiap menit.
 	bgCtx, stopBackground := context.WithCancel(context.Background())
 	defer stopBackground()
@@ -109,6 +125,15 @@ func main() {
 		r.Group(func(r chi.Router) {
 			r.Use(authMW.Authenticate)
 			r.Get("/me", authH.Me)
+
+			// Client (semua query difilter user_id dari token)
+			r.Get("/services", clientH.ListServices)
+			r.Get("/services/{id}", clientH.GetService)
+			r.Get("/services/{id}/databases", clientH.ListDatabases)
+			r.Post("/services/{id}/databases", clientH.CreateDatabase)
+			r.Delete("/services/{id}/databases/{dbId}", clientH.DeleteDatabase)
+			r.Post("/services/{id}/power", clientH.Power)
+			r.Get("/invoices", clientH.ListInvoices)
 
 			// Khusus admin (endpoint admin diisi di tahap 7)
 			r.Route("/admin", func(r chi.Router) {
