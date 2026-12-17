@@ -15,10 +15,12 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/auth"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/config"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/database"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/handler"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/httpx"
+	mw "github.com/FAUZIRACHMAN231205/thugpanel-api/internal/middleware"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/repository"
 )
 
@@ -37,14 +39,15 @@ func main() {
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	// middleware.RealIP sengaja tidak dipakai: header X-Forwarded-For bisa
+	// dipalsukan untuk mengakali rate limit login (lihat httpx.ClientIP).
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 	// CORS: hanya origin frontend yang terdaftar di .env, bukan "*".
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   cfg.CORSOrigins,
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", auth.CSRFHeader},
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
@@ -52,9 +55,39 @@ func main() {
 	health := &handler.HealthHandler{DB: db}
 	r.Get("/health", health.Health)
 
+	users := &repository.UserRepository{DB: db}
+	tokens := &auth.TokenService{Secret: cfg.JWTSecret, AccessTTL: cfg.AccessTTL}
+	authMW := &mw.Auth{Tokens: tokens, Users: users}
+
 	products := &handler.ProductHandler{Repo: &repository.ProductRepository{DB: db}}
+	authH := &handler.AuthHandler{
+		DB:       db,
+		Users:    users,
+		Sessions: &repository.SessionRepository{DB: db},
+		Attempts: &repository.LoginAttemptRepository{DB: db},
+		Tokens:   tokens,
+		Cookies:  auth.Cookies{Secure: cfg.CookieSecure, AccessTTL: cfg.AccessTTL, RefreshTTL: cfg.RefreshTTL},
+	}
+
 	r.Route("/api", func(r chi.Router) {
+		r.Use(mw.CSRF)
+
+		// Publik
 		r.Get("/products", products.List)
+		r.Post("/auth/login", authH.Login)
+		r.Post("/auth/refresh", authH.Refresh)
+		r.Post("/auth/logout", authH.Logout)
+
+		// Wajib login
+		r.Group(func(r chi.Router) {
+			r.Use(authMW.Authenticate)
+			r.Get("/me", authH.Me)
+
+			// Khusus admin (endpoint admin diisi di tahap 7)
+			r.Route("/admin", func(r chi.Router) {
+				r.Use(mw.RequireRole("admin"))
+			})
+		})
 	})
 
 	// Rute yang tidak ada / method salah tetap pakai format respons seragam.

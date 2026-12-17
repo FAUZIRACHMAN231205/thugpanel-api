@@ -4,7 +4,9 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
 )
@@ -20,6 +22,12 @@ type Config struct {
 
 	// CORSOrigins: daftar origin frontend yang boleh memanggil API.
 	CORSOrigins []string
+
+	// Auth
+	JWTSecret    []byte        // kunci tanda tangan access token (min. 32 karakter)
+	AccessTTL    time.Duration // umur access token
+	RefreshTTL   time.Duration // umur refresh token / sesi login
+	CookieSecure bool          // true di produksi (HTTPS); false untuk localhost
 }
 
 // Load membaca file .env (jika ada) lalu mengisi Config dari environment.
@@ -41,6 +49,15 @@ func Load() (*Config, error) {
 	if cfg.DBUser == "" {
 		return nil, fmt.Errorf("DB_USER wajib diisi di .env")
 	}
+
+	secret := os.Getenv("JWT_SECRET")
+	if len(secret) < 32 {
+		return nil, fmt.Errorf("JWT_SECRET wajib diisi di .env, minimal 32 karakter acak")
+	}
+	cfg.JWTSecret = []byte(secret)
+	cfg.AccessTTL = time.Duration(getInt("ACCESS_TOKEN_MINUTES", 15)) * time.Minute
+	cfg.RefreshTTL = time.Duration(getInt("REFRESH_TOKEN_DAYS", 7)) * 24 * time.Hour
+	cfg.CookieSecure = getEnv("COOKIE_SECURE", "false") == "true"
 	return cfg, nil
 }
 
@@ -67,4 +84,11 @@ func splitList(s string) []string {
 		}
 	}
 	return out
+}
+
+func getInt(key string, fallback int) int {
+	if v, err := strconv.Atoi(os.Getenv(key)); err == nil && v > 0 {
+		return v
+	}
+	return fallback
 }

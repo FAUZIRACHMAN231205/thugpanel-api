@@ -19,7 +19,9 @@ db/            schema.sql (dari teman kelompok)
 1. Butuh Go 1.25+ dan MySQL (mis. Laragon).
 2. Import skema + seed: `mysql -u root -p < db/schema.sql` lalu `mysql -u root -p < db/seed.sql`
 3. `copy .env.example .env` (Windows) / `cp .env.example .env`, lalu isi `DB_USER`/`DB_PASSWORD`.
-4. `go run ./cmd/api`
+4. Isi `JWT_SECRET` di `.env` dengan hasil `go run ./cmd/genkey`.
+5. Buat akun admin: `go run ./cmd/seed-admin -email admin@thugpanel.test -name Admin`
+6. `go run ./cmd/api`
 
 ## Tes
 
@@ -34,6 +36,17 @@ DB mati (503): `{"success":false,"data":null,"error":{"code":"DB_UNAVAILABLE","m
 
 - `GET /health`: cek API + DB
 - `GET /api/products`: katalog produk aktif + `features` + `available_slots`
+- `POST /api/auth/login` `{"email","password"}`: set cookie `access_token`, `refresh_token` (HttpOnly) + `csrf_token`
+- `POST /api/auth/refresh`: rotasi refresh token (butuh header `X-CSRF-Token`)
+- `POST /api/auth/logout`: cabut sesi (butuh header `X-CSRF-Token`)
+- `GET /api/me`: data user yang login (cookie atau `Authorization: Bearer <access_token>`)
+
+### Catatan untuk frontend
+
+- Panggil API dengan `credentials: "include"` supaya cookie ikut terkirim.
+- Untuk POST/PUT/PATCH/DELETE setelah login, kirim header `X-CSRF-Token` berisi `csrf_token`
+  (dari body respons login/refresh, atau dibaca dari cookie `csrf_token`).
+- Kalau dapat 401 `TOKEN_INVALID`, panggil `/api/auth/refresh` sekali lalu ulangi request.
 
 ```
 curl -s http://localhost:8080/api/products
