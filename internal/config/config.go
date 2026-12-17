@@ -39,6 +39,10 @@ type Config struct {
 	MidtransProduction bool
 	MidtransSnapURL    string // override (tes); kosong = default sandbox/production
 	MidtransAPIURL     string // override (tes)
+
+	// Database pelanggan shared hosting (fitur Databases di panel)
+	HostingDBDSN  string // akun MySQL ber-hak CREATE/DROP DATABASE & USER; kosong = fitur nonaktif
+	HostingDBHost string // host untuk user MySQL pelanggan, default "localhost"
 }
 
 // Load membaca file .env (jika ada) lalu mengisi Config dari environment.
@@ -76,6 +80,8 @@ func Load() (*Config, error) {
 	cfg.MidtransProduction = getEnv("MIDTRANS_IS_PRODUCTION", "false") == "true"
 	cfg.MidtransSnapURL = os.Getenv("MIDTRANS_SNAP_URL")
 	cfg.MidtransAPIURL = os.Getenv("MIDTRANS_API_URL")
+	cfg.HostingDBDSN = os.Getenv("HOSTING_DB_DSN")
+	cfg.HostingDBHost = getEnv("HOSTING_DB_HOST", "localhost")
 	return cfg, nil
 }
 
