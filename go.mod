@@ -1,4 +1,4 @@
-module thugpanel-api
+module github.com/FAUZIRACHMAN231205/thugpanel-api
 
 go 1.25.0
 

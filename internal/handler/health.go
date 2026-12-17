@@ -7,7 +7,7 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
-	"thugpanel-api/internal/httpx"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/httpx"
 )
 
 type HealthHandler struct {

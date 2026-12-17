@@ -14,10 +14,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
-	"thugpanel-api/internal/config"
-	"thugpanel-api/internal/database"
-	"thugpanel-api/internal/handler"
-	"thugpanel-api/internal/httpx"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/config"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/database"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/handler"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/httpx"
 )
 
 func main() {
