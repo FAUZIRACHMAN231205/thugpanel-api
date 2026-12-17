@@ -28,6 +28,10 @@ type Config struct {
 	AccessTTL    time.Duration // umur access token
 	RefreshTTL   time.Duration // umur refresh token / sesi login
 	CookieSecure bool          // true di produksi (HTTPS); false untuk localhost
+
+	// Checkout
+	BaseDomain string        // domain induk subdomain pelanggan
+	InvoiceTTL time.Duration // batas waktu bayar invoice
 }
 
 // Load membaca file .env (jika ada) lalu mengisi Config dari environment.
@@ -58,6 +62,8 @@ func Load() (*Config, error) {
 	cfg.AccessTTL = time.Duration(getInt("ACCESS_TOKEN_MINUTES", 15)) * time.Minute
 	cfg.RefreshTTL = time.Duration(getInt("REFRESH_TOKEN_DAYS", 7)) * 24 * time.Hour
 	cfg.CookieSecure = getEnv("COOKIE_SECURE", "false") == "true"
+	cfg.BaseDomain = strings.ToLower(getEnv("BASE_DOMAIN", "thugpanel.test"))
+	cfg.InvoiceTTL = time.Duration(getInt("INVOICE_DUE_HOURS", 24)) * time.Hour
 	return cfg, nil
 }
 

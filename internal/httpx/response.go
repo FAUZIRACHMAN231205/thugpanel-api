@@ -12,6 +12,8 @@ import (
 type ErrorBody struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Fields (opsional): pesan error per field untuk form, mis. {"email": "..."}.
+	Fields map[string]string `json:"fields,omitempty"`
 }
 
 type Response struct {
@@ -29,6 +31,13 @@ func JSON(w http.ResponseWriter, status int, data any) {
 // (mis. "VALIDATION_ERROR"), message untuk ditampilkan ke user.
 func Error(w http.ResponseWriter, status int, code, message string) {
 	write(w, status, Response{Success: false, Error: &ErrorBody{Code: code, Message: message}})
+}
+
+// ValidationError: 422 dengan daftar error per field.
+func ValidationError(w http.ResponseWriter, fields map[string]string) {
+	write(w, http.StatusUnprocessableEntity, Response{Success: false, Error: &ErrorBody{
+		Code: "VALIDATION_ERROR", Message: "Periksa kembali data yang diisi", Fields: fields,
+	}})
 }
 
 func write(w http.ResponseWriter, status int, body Response) {

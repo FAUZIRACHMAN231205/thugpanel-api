@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/cors"
 
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/auth"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/checkout"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/config"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/database"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/handler"
@@ -69,11 +70,16 @@ func main() {
 		Cookies:  auth.Cookies{Secure: cfg.CookieSecure, AccessTTL: cfg.AccessTTL, RefreshTTL: cfg.RefreshTTL},
 	}
 
+	checkoutH := &handler.CheckoutHandler{Service: &checkout.Service{
+		DB: db, BaseDomain: cfg.BaseDomain, InvoiceTTL: cfg.InvoiceTTL,
+	}}
+
 	r.Route("/api", func(r chi.Router) {
 		r.Use(mw.CSRF)
 
 		// Publik
 		r.Get("/products", products.List)
+		r.Post("/checkout", checkoutH.Checkout)
 		r.Post("/auth/login", authH.Login)
 		r.Post("/auth/refresh", authH.Refresh)
 		r.Post("/auth/logout", authH.Logout)
