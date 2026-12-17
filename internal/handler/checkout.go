@@ -7,10 +7,21 @@ import (
 
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/checkout"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/httpx"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/payment"
 )
 
 type CheckoutHandler struct {
-	Service *checkout.Service
+	Service  *checkout.Service
+	Payments *payment.Service
+}
+
+// checkoutResponse = hasil checkout + data pembayaran Snap.
+type checkoutResponse struct {
+	*checkout.Result
+	// Payment null jika Midtrans sedang gagal; pesanan tetap tersimpan dan
+	// frontend bisa mencoba lagi lewat POST /api/invoices/{nomor}/pay.
+	Payment      *payment.Payment `json:"payment"`
+	PaymentError *string          `json:"payment_error"`
 }
 
 // Checkout: POST /api/checkout (publik, dipanggil FE-Billing).
@@ -30,7 +41,15 @@ func (h *CheckoutHandler) Checkout(w http.ResponseWriter, r *http.Request) {
 	res, err := h.Service.Checkout(r.Context(), req, subdomain)
 	switch {
 	case err == nil:
-		httpx.JSON(w, http.StatusCreated, res)
+		out := checkoutResponse{Result: res}
+		if p, perr := h.Payments.CreateForInvoice(r.Context(), res.InvoiceNumber); perr != nil {
+			log.Printf("checkout %s: buat pembayaran: %v", res.InvoiceNumber, perr)
+			msg := "Pesanan tersimpan, tetapi pembayaran belum bisa dibuat. Coba lagi sebentar."
+			out.PaymentError = &msg
+		} else {
+			out.Payment = p
+		}
+		httpx.JSON(w, http.StatusCreated, out)
 	case errors.Is(err, checkout.ErrProductNotFound):
 		httpx.Error(w, http.StatusNotFound, "PRODUCT_NOT_FOUND", "Paket tidak ditemukan atau tidak aktif")
 	case errors.Is(err, checkout.ErrOutOfStock):
