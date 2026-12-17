@@ -35,6 +35,7 @@ type Config struct {
 
 	// Midtrans
 	MidtransServerKey  string
+	MidtransSigningKey string // Signature Secret Key (verifikasi webhook)
 	MidtransProduction bool
 	MidtransSnapURL    string // override (tes); kosong = default sandbox/production
 	MidtransAPIURL     string // override (tes)
@@ -71,6 +72,7 @@ func Load() (*Config, error) {
 	cfg.BaseDomain = strings.ToLower(getEnv("BASE_DOMAIN", "thugpanel.test"))
 	cfg.InvoiceTTL = time.Duration(getInt("INVOICE_DUE_HOURS", 24)) * time.Hour
 	cfg.MidtransServerKey = os.Getenv("MIDTRANS_SERVER_KEY")
+	cfg.MidtransSigningKey = os.Getenv("MIDTRANS_SIGNATURE_KEY")
 	cfg.MidtransProduction = getEnv("MIDTRANS_IS_PRODUCTION", "false") == "true"
 	cfg.MidtransSnapURL = os.Getenv("MIDTRANS_SNAP_URL")
 	cfg.MidtransAPIURL = os.Getenv("MIDTRANS_API_URL")

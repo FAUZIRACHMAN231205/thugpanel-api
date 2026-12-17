@@ -33,13 +33,18 @@ var ErrNotConfigured = errors.New("MIDTRANS_SERVER_KEY belum diisi")
 
 type Client struct {
 	ServerKey string
-	SnapURL   string // endpoint create transaction Snap
-	APIURL    string // base URL Core API (untuk cek status)
-	HTTP      *http.Client
+	// SignatureKey: "Signature Secret Key" dari dashboard (Settings > Access
+	// Keys > Payment). Sejak 28 Okt 2026 Midtrans menghitung signature
+	// notifikasi dengan kunci ini, BUKAN dengan Server Key.
+	// https://docs.midtrans.com/docs/access-keys
+	SignatureKey string
+	SnapURL      string // endpoint create transaction Snap
+	APIURL       string // base URL Core API (untuk cek status)
+	HTTP         *http.Client
 }
 
-func NewClient(serverKey string, production bool, snapURL, apiURL string) *Client {
-	c := &Client{ServerKey: serverKey, SnapURL: SandboxSnapURL, APIURL: SandboxAPIURL,
+func NewClient(serverKey, signatureKey string, production bool, snapURL, apiURL string) *Client {
+	c := &Client{ServerKey: serverKey, SignatureKey: signatureKey, SnapURL: SandboxSnapURL, APIURL: SandboxAPIURL,
 		HTTP: &http.Client{Timeout: 15 * time.Second}}
 	if production {
 		c.SnapURL, c.APIURL = ProductionSnapURL, ProductionAPIURL
@@ -148,13 +153,13 @@ func (c *Client) GetStatus(ctx context.Context, orderID string) (*Status, []byte
 	return &st, raw, nil
 }
 
-// VerifySignature: SHA512(order_id + status_code + gross_amount + ServerKey).
+// VerifySignature: SHA512(order_id + status_code + gross_amount + SignatureSecretKey).
 // gross_amount dipakai persis seperti string di notifikasi (mis. "50000.00").
 func (c *Client) VerifySignature(orderID, statusCode, grossAmount, signature string) bool {
-	if !c.Configured() || signature == "" {
+	if c.SignatureKey == "" || signature == "" {
 		return false
 	}
-	sum := sha512.Sum512([]byte(orderID + statusCode + grossAmount + c.ServerKey))
+	sum := sha512.Sum512([]byte(orderID + statusCode + grossAmount + c.SignatureKey))
 	expected := hex.EncodeToString(sum[:])
 	return subtle.ConstantTimeCompare([]byte(expected), []byte(signature)) == 1
 }

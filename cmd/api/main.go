@@ -72,9 +72,12 @@ func main() {
 		Cookies:  auth.Cookies{Secure: cfg.CookieSecure, AccessTTL: cfg.AccessTTL, RefreshTTL: cfg.RefreshTTL},
 	}
 
-	mt := midtrans.NewClient(cfg.MidtransServerKey, cfg.MidtransProduction, cfg.MidtransSnapURL, cfg.MidtransAPIURL)
+	mt := midtrans.NewClient(cfg.MidtransServerKey, cfg.MidtransSigningKey, cfg.MidtransProduction, cfg.MidtransSnapURL, cfg.MidtransAPIURL)
 	if !mt.Configured() {
 		log.Println("PERINGATAN: MIDTRANS_SERVER_KEY kosong, pembayaran tidak aktif")
+	}
+	if cfg.MidtransSigningKey == "" {
+		log.Println("PERINGATAN: MIDTRANS_SIGNATURE_KEY kosong, semua webhook Midtrans akan ditolak")
 	}
 	payments := &payment.Service{DB: db, Midtrans: mt, ExpiryGrace: 15 * time.Minute}
 	paymentH := &handler.PaymentHandler{Service: payments}

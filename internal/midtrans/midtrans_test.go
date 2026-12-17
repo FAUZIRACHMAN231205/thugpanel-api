@@ -7,8 +7,8 @@ import (
 )
 
 func TestVerifySignature(t *testing.T) {
-	c := &Client{ServerKey: "SB-Mid-server-TEST"}
-	sum := sha512.Sum512([]byte("INV-202612-0001-ab12" + "200" + "50000.00" + "SB-Mid-server-TEST"))
+	c := &Client{ServerKey: "SB-Mid-server-LAIN", SignatureKey: "SIG-SECRET-TEST"}
+	sum := sha512.Sum512([]byte("INV-202612-0001-ab12" + "200" + "50000.00" + "SIG-SECRET-TEST"))
 	good := hex.EncodeToString(sum[:])
 
 	if !c.VerifySignature("INV-202612-0001-ab12", "200", "50000.00", good) {
@@ -20,8 +20,8 @@ func TestVerifySignature(t *testing.T) {
 	if c.VerifySignature("INV-202612-0001-ab12", "200", "1.00", good) {
 		t.Fatal("nominal diubah seharusnya ditolak")
 	}
-	if (&Client{}).VerifySignature("x", "200", "1.00", good) {
-		t.Fatal("tanpa server key harus selalu ditolak")
+	if (&Client{ServerKey: "SIG-SECRET-TEST"}).VerifySignature("INV-202612-0001-ab12", "200", "50000.00", good) {
+		t.Fatal("tanpa signature key harus selalu ditolak (server key tidak dipakai lagi)")
 	}
 }
 
