@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/admin"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/agent"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/auth"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/checkout"
@@ -102,6 +103,7 @@ func main() {
 		log.Println("PERINGATAN: HOSTING_DB_DSN kosong, fitur buat/hapus database pelanggan nonaktif")
 	}
 	clientH := &handler.ClientHandler{Service: clientSvc}
+	adminH := &handler.AdminHandler{Service: &admin.Service{DB: db}}
 
 	// Pekerjaan latar: batalkan invoice yang lewat jatuh tempo tiap menit.
 	bgCtx, stopBackground := context.WithCancel(context.Background())
@@ -135,9 +137,17 @@ func main() {
 			r.Post("/services/{id}/power", clientH.Power)
 			r.Get("/invoices", clientH.ListInvoices)
 
-			// Khusus admin (endpoint admin diisi di tahap 7)
+			// Khusus admin
 			r.Route("/admin", func(r chi.Router) {
 				r.Use(mw.RequireRole("admin"))
+				r.Get("/overview", adminH.Overview)
+				r.Get("/users", adminH.ListUsers)
+				r.Patch("/users/{id}/status", adminH.SetUserStatus)
+				r.Get("/servers", adminH.ListServers)
+				r.Get("/products", adminH.ListProducts)
+				r.Put("/products/{id}", adminH.UpdateProduct)
+				r.Get("/invoices", adminH.ListInvoices)
+				r.Get("/logs", adminH.Logs)
 			})
 		})
 	})
