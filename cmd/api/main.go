@@ -28,7 +28,9 @@ import (
 	mw "github.com/FAUZIRACHMAN231205/thugpanel-api/internal/middleware"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/midtrans"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/payment"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/provision"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/repository"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/secretbox"
 )
 
 func main() {
@@ -91,7 +93,19 @@ func main() {
 		Payments: payments,
 	}
 
-	clientSvc := &client.Service{DB: db, Agent: agent.Mock{}}
+	box, err := secretbox.New(cfg.EncryptionKey)
+	if err != nil {
+		log.Fatalf("APP_ENCRYPTION_KEY: %v", err)
+	}
+	var agents agent.Provider = agent.MockProvider{}
+	if cfg.AgentMode == "http" {
+		agents = &agent.DBProvider{DB: db, Box: box, HTTP: &http.Client{}}
+		log.Println("agent: mode http (endpoint & secret dari tabel servers)")
+	} else {
+		log.Println("PERINGATAN: AGENT_MODE=mock, VPS/hosting tidak dibuat sungguhan")
+	}
+
+	clientSvc := &client.Service{DB: db, Agents: agents, Box: box}
 	if cfg.HostingDBDSN != "" {
 		hdb, err := database.Connect(cfg.HostingDBDSN)
 		if err != nil {
@@ -109,6 +123,10 @@ func main() {
 	bgCtx, stopBackground := context.WithCancel(context.Background())
 	defer stopBackground()
 	go payments.RunExpiryLoop(bgCtx, time.Minute)
+	// Buat VPS / akun hosting untuk layanan yang sudah dibayar.
+	worker := &provision.Worker{DB: db, Agents: agents, Box: box,
+		IPPool: cfg.VPSIPPool, SSHPortMin: cfg.SSHPortMin, SSHPortMax: cfg.SSHPortMax}
+	go worker.Run(bgCtx, cfg.ProvisionInterval)
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(mw.CSRF)
@@ -135,6 +153,7 @@ func main() {
 			r.Post("/services/{id}/databases", clientH.CreateDatabase)
 			r.Delete("/services/{id}/databases/{dbId}", clientH.DeleteDatabase)
 			r.Post("/services/{id}/power", clientH.Power)
+			r.Get("/services/{id}/vps/root-password", clientH.RootPassword)
 			r.Get("/invoices", clientH.ListInvoices)
 
 			// Khusus admin

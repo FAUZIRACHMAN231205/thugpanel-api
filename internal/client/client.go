@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -18,6 +19,8 @@ import (
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/agent"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/auth"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/hostingdb"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/provision"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/secretbox"
 )
 
 var (
@@ -31,12 +34,14 @@ var (
 	ErrBadName           = errors.New("nama database tidak valid")
 	ErrBadAction         = errors.New("aksi tidak valid")
 	ErrVPSNotProvisioned = errors.New("VPS belum selesai dibuat")
+	ErrAgentFailed       = errors.New("server host gagal menjalankan perintah")
 )
 
 type Service struct {
 	DB        *sqlx.DB
 	Databases *hostingdb.Provisioner // nil = fitur database belum dikonfigurasi
-	Agent     agent.Client
+	Agents    agent.Provider
+	Box       *secretbox.Box // dekripsi password root VPS
 }
 
 // ---- Layanan ----
@@ -346,23 +351,9 @@ func (c *Service) Power(ctx context.Context, userID, serviceID uint64, action st
 	if !ok {
 		return "", ErrBadAction
 	}
-	var row struct {
-		Status      string         `db:"status"`
-		ServiceType string         `db:"service_type"`
-		VMName      sql.NullString `db:"vm_name"`
-	}
-	err := c.DB.GetContext(ctx, &row, `
-		SELECT s.status, s.service_type, v.vm_name
-		FROM services s LEFT JOIN vps_instances v ON v.service_id = s.id
-		WHERE s.id = ? AND s.user_id = ? AND s.status <> 'terminated'`, serviceID, userID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
-	}
+	row, err := c.ownedVPS(ctx, userID, serviceID)
 	if err != nil {
 		return "", err
-	}
-	if row.ServiceType != "vps" {
-		return "", ErrNotVPS
 	}
 	if row.Status != "active" {
 		return "", ErrNotActive
@@ -371,22 +362,71 @@ func (c *Service) Power(ctx context.Context, userID, serviceID uint64, action st
 		return "", ErrVPSNotProvisioned
 	}
 
-	res, agentErr := c.Agent.VPSPower(ctx, pa.action, row.VMName.String)
+	ctx, cancel := context.WithTimeout(ctx, 50*time.Second)
+	defer cancel()
+	var res agent.Result
+	cl, agentErr := c.Agents.ForServer(ctx, row.ServerID)
+	if agentErr == nil {
+		res, agentErr = cl.Exec(ctx, agent.Request{Action: pa.action, VMName: row.VMName.String})
+	}
 	output := res.Output
 	if agentErr != nil {
-		output = agentErr.Error()
+		output = strings.TrimSpace(output + "\nERROR: " + agentErr.Error())
 	}
-	if _, err := c.DB.ExecContext(ctx, `
-		INSERT INTO provisioning_logs (service_id, action, command_executed, output_log, is_success)
-		VALUES (?, ?, ?, ?, ?)`, serviceID, pa.action, res.Command, output, agentErr == nil); err != nil {
+	// Log tetap ditulis walau ctx request sudah habis waktu.
+	logCtx, cancelLog := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelLog()
+	if err := provision.InsertLog(logCtx, c.DB, serviceID, pa.action, res.Command, output, agentErr == nil); err != nil {
 		return "", err
 	}
 	if agentErr != nil {
-		return "", fmt.Errorf("agent: %w", agentErr)
+		return "", fmt.Errorf("%w: %v", ErrAgentFailed, agentErr)
 	}
-	if _, err := c.DB.ExecContext(ctx,
+	if _, err := c.DB.ExecContext(logCtx,
 		`UPDATE vps_instances SET power_state = ? WHERE service_id = ?`, pa.state, serviceID); err != nil {
 		return "", err
 	}
 	return pa.state, nil
+}
+
+// RootPassword: password awal root VPS (didekripsi), hanya untuk pemiliknya.
+func (c *Service) RootPassword(ctx context.Context, userID, serviceID uint64) (string, error) {
+	row, err := c.ownedVPS(ctx, userID, serviceID)
+	if err != nil {
+		return "", err
+	}
+	if row.Status != "active" && row.Status != "suspended" || !row.Password.Valid {
+		return "", ErrVPSNotProvisioned
+	}
+	pw, err := c.Box.Decrypt(row.Password.String)
+	if err != nil {
+		return "", fmt.Errorf("dekripsi password root service %d: %w", serviceID, err)
+	}
+	return pw, nil
+}
+
+type vpsRow struct {
+	Status      string         `db:"status"`
+	ServiceType string         `db:"service_type"`
+	ServerID    uint           `db:"server_id"`
+	VMName      sql.NullString `db:"vm_name"`
+	Password    sql.NullString `db:"root_password_encrypted"`
+}
+
+func (c *Service) ownedVPS(ctx context.Context, userID, serviceID uint64) (*vpsRow, error) {
+	var row vpsRow
+	err := c.DB.GetContext(ctx, &row, `
+		SELECT s.status, s.service_type, s.server_id, v.vm_name, v.root_password_encrypted
+		FROM services s LEFT JOIN vps_instances v ON v.service_id = s.id
+		WHERE s.id = ? AND s.user_id = ? AND s.status <> 'terminated'`, serviceID, userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if row.ServiceType != "vps" {
+		return nil, ErrNotVPS
+	}
+	return &row, nil
 }

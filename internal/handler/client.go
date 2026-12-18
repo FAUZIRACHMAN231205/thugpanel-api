@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"time"
 	"unicode"
 
 	"github.com/go-chi/chi/v5"
@@ -120,12 +121,29 @@ func (h *ClientHandler) Power(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, "INVALID_JSON", "Format request tidak valid")
 		return
 	}
+	// Start/stop/restart sungguhan bisa > WriteTimeout global (15 detik).
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(60 * time.Second))
 	state, err := h.Service.Power(r.Context(), middleware.CurrentUser(r).ID, id, req.Action)
 	if err != nil {
 		clientError(w, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]string{"power_state": state})
+}
+
+// GET /api/services/{id}/vps/root-password
+func (h *ClientHandler) RootPassword(w http.ResponseWriter, r *http.Request) {
+	id, ok := idParam(w, r, "id")
+	if !ok {
+		return
+	}
+	pw, err := h.Service.RootPassword(r.Context(), middleware.CurrentUser(r).ID, id)
+	if err != nil {
+		clientError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.JSON(w, http.StatusOK, map[string]string{"username": "root", "root_password": pw})
 }
 
 func idParam(w http.ResponseWriter, r *http.Request, name string) (uint64, bool) {
@@ -152,6 +170,7 @@ func clientError(w http.ResponseWriter, err error) {
 		client.ErrBadName:           {http.StatusUnprocessableEntity, "VALIDATION_ERROR"},
 		client.ErrBadAction:         {http.StatusUnprocessableEntity, "VALIDATION_ERROR"},
 		client.ErrVPSNotProvisioned: {http.StatusConflict, "VPS_NOT_READY"},
+		client.ErrAgentFailed:       {http.StatusBadGateway, "AGENT_FAILED"},
 		client.ErrDBNotConfigured:   {http.StatusServiceUnavailable, "FEATURE_NOT_CONFIGURED"},
 	}
 	for e, v := range known {
