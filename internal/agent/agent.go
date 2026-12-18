@@ -1,38 +1,44 @@
-// Package agent: klien untuk daemon cmd/agent di server host.
+// Package agent: protokol dan klien untuk daemon cmd/agent di server host.
 //
-// Tahap 6 baru memakai Mock (selalu sukses). Di tahap 8 Mock diganti klien
-// HTTP + HMAC ke cmd/agent yang menjalankan perintah Incus/Linux sungguhan.
+// API tidak pernah menjalankan perintah sistem sendiri. Ia mengirim Request
+// bertanda tangan HMAC ke agent; agent hanya mengeksekusi aksi whitelist.
 package agent
 
 import (
 	"context"
-	"fmt"
+	"strings"
 )
-
-// Aksi yang diizinkan (whitelist, sama dengan enum provisioning_logs.action).
-const (
-	ActionStartVPS   = "start_vps"
-	ActionStopVPS    = "stop_vps"
-	ActionRestartVPS = "restart_vps"
-)
-
-type Result struct {
-	Command string // ringkasan perintah tanpa data rahasia (untuk provisioning_logs)
-	Output  string
-}
 
 type Client interface {
-	// VPSPower menjalankan start/stop/restart untuk container VPS.
-	VPSPower(ctx context.Context, action, vmName string) (Result, error)
+	Exec(ctx context.Context, req Request) (Result, error)
 }
 
-// Mock: agent tiruan yang langsung sukses, untuk pengembangan lokal.
+// Provider memberi Client untuk server host tertentu (tiap server punya
+// agent_endpoint dan secret sendiri di tabel servers).
+type Provider interface {
+	ForServer(ctx context.Context, serverID uint) (Client, error)
+}
+
+// Mock: agent tiruan yang langsung sukses, untuk pengembangan lokal
+// (AGENT_MODE=mock). Tetap memvalidasi request seperti agent asli.
 type Mock struct{}
 
-func (Mock) VPSPower(_ context.Context, action, vmName string) (Result, error) {
-	verb := map[string]string{ActionStartVPS: "start", ActionStopVPS: "stop", ActionRestartVPS: "restart"}[action]
-	if verb == "" {
-		return Result{}, fmt.Errorf("aksi %q tidak diizinkan", action)
+func (Mock) Exec(_ context.Context, req Request) (Result, error) {
+	if err := req.Validate(); err != nil {
+		return Result{}, err
 	}
-	return Result{Command: "incus " + verb + " " + vmName, Output: "[mock] ok"}, nil
+	var cmd string
+	switch req.Action {
+	case ActionStartVPS, ActionStopVPS, ActionRestartVPS:
+		cmd = "incus " + strings.TrimSuffix(req.Action, "_vps") + " " + req.VMName
+	case ActionCreateVPS:
+		cmd = "incus init " + OSImages[req.OSImage] + " " + req.VMName
+	case ActionCreateHosting:
+		cmd = "useradd -m " + req.Username + " && vhost " + req.Domain
+	}
+	return Result{Command: cmd, Output: "[mock] ok"}, nil
 }
+
+type MockProvider struct{}
+
+func (MockProvider) ForServer(context.Context, uint) (Client, error) { return Mock{}, nil }

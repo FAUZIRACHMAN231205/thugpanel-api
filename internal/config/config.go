@@ -2,7 +2,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -43,6 +45,16 @@ type Config struct {
 	// Database pelanggan shared hosting (fitur Databases di panel)
 	HostingDBDSN  string // akun MySQL ber-hak CREATE/DROP DATABASE & USER; kosong = fitur nonaktif
 	HostingDBHost string // host untuk user MySQL pelanggan, default "localhost"
+
+	// Enkripsi data rahasia yang perlu dibaca ulang (secret agent, password root VPS)
+	EncryptionKey string
+
+	// Agent & provisioning
+	AgentMode         string   // "mock" (default, pengembangan) atau "http" (agent sungguhan)
+	VPSIPPool         []string // IP internal yang boleh dibagikan ke VPS
+	SSHPortMin        int      // rentang port forward SSH VPS
+	SSHPortMax        int
+	ProvisionInterval time.Duration // jeda worker memeriksa layanan berstatus provisioning
 }
 
 // Load membaca file .env (jika ada) lalu mengisi Config dari environment.
@@ -82,6 +94,25 @@ func Load() (*Config, error) {
 	cfg.MidtransAPIURL = os.Getenv("MIDTRANS_API_URL")
 	cfg.HostingDBDSN = os.Getenv("HOSTING_DB_DSN")
 	cfg.HostingDBHost = getEnv("HOSTING_DB_HOST", "localhost")
+
+	cfg.EncryptionKey = os.Getenv("APP_ENCRYPTION_KEY")
+	if len(cfg.EncryptionKey) < 32 {
+		return nil, fmt.Errorf("APP_ENCRYPTION_KEY wajib diisi di .env, minimal 32 karakter acak (beda dari JWT_SECRET)")
+	}
+	cfg.AgentMode = getEnv("AGENT_MODE", "mock")
+	if cfg.AgentMode != "mock" && cfg.AgentMode != "http" {
+		return nil, fmt.Errorf("AGENT_MODE harus mock atau http")
+	}
+	pool, err := ParseIPRange(getEnv("VPS_IP_POOL", "10.10.10.101-10.10.10.150"))
+	if err != nil {
+		return nil, fmt.Errorf("VPS_IP_POOL: %w", err)
+	}
+	cfg.VPSIPPool = pool
+	cfg.SSHPortMin, cfg.SSHPortMax, err = ParsePortRange(getEnv("VPS_SSH_PORTS", "2201-2299"))
+	if err != nil {
+		return nil, fmt.Errorf("VPS_SSH_PORTS: %w", err)
+	}
+	cfg.ProvisionInterval = time.Duration(getInt("PROVISION_INTERVAL_SECONDS", 15)) * time.Second
 	return cfg, nil
 }
 
@@ -115,4 +146,32 @@ func getInt(key string, fallback int) int {
 		return v
 	}
 	return fallback
+}
+
+// ParseIPRange: "10.10.10.101-10.10.10.150" -> daftar IP (maks. 1024, IPv4, satu /24).
+func ParseIPRange(s string) ([]string, error) {
+	a, b, ok := strings.Cut(s, "-")
+	lo, hi := net.ParseIP(strings.TrimSpace(a)).To4(), net.ParseIP(strings.TrimSpace(b)).To4()
+	if !ok || lo == nil || hi == nil || !lo.IsPrivate() {
+		return nil, errors.New("format harus IP_AWAL-IP_AKHIR (IPv4 privat), mis. 10.10.10.101-10.10.10.150")
+	}
+	if lo[0] != hi[0] || lo[1] != hi[1] || lo[2] != hi[2] || lo[3] > hi[3] || lo[3] == 0 || hi[3] == 255 {
+		return nil, errors.New("rentang harus dalam satu /24 dan tidak memakai .0 / .255")
+	}
+	var out []string
+	for i := int(lo[3]); i <= int(hi[3]); i++ {
+		out = append(out, fmt.Sprintf("%d.%d.%d.%d", lo[0], lo[1], lo[2], i))
+	}
+	return out, nil
+}
+
+// ParsePortRange: "2201-2299" -> 2201, 2299.
+func ParsePortRange(s string) (int, int, error) {
+	a, b, ok := strings.Cut(s, "-")
+	lo, err1 := strconv.Atoi(strings.TrimSpace(a))
+	hi, err2 := strconv.Atoi(strings.TrimSpace(b))
+	if !ok || err1 != nil || err2 != nil || lo < 1024 || hi > 65535 || lo > hi {
+		return 0, 0, errors.New("format harus MIN-MAX, mis. 2201-2299")
+	}
+	return lo, hi, nil
 }
