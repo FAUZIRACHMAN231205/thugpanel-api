@@ -155,6 +155,17 @@ func (s *Service) HandleNotification(ctx context.Context, logID uint64, n Notifi
 			WHERE id = ? AND status = 'pending'`, t.ServiceID); err != nil {
 			return err
 		}
+		// Perpanjangan (tahap 9): jatuh tempo maju 1 bulan dari due_date
+		// invoice ini. Layanan yang di-suspend dibuka lagi oleh worker
+		// billing (memanggil agent di luar transaksi ini).
+		if err := exec(ctx, tx, `
+			UPDATE services s JOIN invoices i ON i.id = ?
+			SET s.next_due_date = DATE(i.due_date) + INTERVAL 1 MONTH
+			WHERE s.id = ? AND s.status IN ('active', 'suspended')
+			  AND (s.next_due_date IS NULL OR s.next_due_date < DATE(i.due_date) + INTERVAL 1 MONTH)`,
+			t.InvoiceID, t.ServiceID); err != nil {
+			return err
+		}
 
 	case midtrans.OutcomePending:
 		// Tidak ada perubahan status; detail VA sudah disimpan di atas.

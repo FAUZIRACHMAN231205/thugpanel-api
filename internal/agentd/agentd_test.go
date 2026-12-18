@@ -199,3 +199,109 @@ func TestServerWithClient(t *testing.T) {
 		t.Errorf("gagal eksekusi: err = %v, res = %+v", err, res)
 	}
 }
+
+func newLifecycleExec(r Runner) (*Executor, map[string]bool) {
+	files := map[string]bool{"/etc/nginx/conf.d/toko.thugpanel.test.conf": true}
+	e, _ := newExec(r)
+	e.RenameFile = func(from, to string) error {
+		if !files[from] {
+			return os.ErrNotExist
+		}
+		delete(files, from)
+		files[to] = true
+		return nil
+	}
+	e.RemoveFile = func(p string) error { delete(files, p); return nil }
+	e.Exists = func(p string) bool { return files[p] }
+	return e, files
+}
+
+func hostingReq(action string) agent.Request {
+	return agent.Request{Action: action, Username: "u1003", Domain: "toko.thugpanel.test"}
+}
+
+func TestHostingSuspendUnsuspend(t *testing.T) {
+	fr := &fakeRunner{}
+	e, files := newLifecycleExec(fr)
+	conf := "/etc/nginx/conf.d/toko.thugpanel.test.conf"
+
+	if _, err := e.Do(context.Background(), hostingReq(agent.ActionSuspend)); err != nil {
+		t.Fatal(err)
+	}
+	if files[conf] || !files[conf+".suspended"] {
+		t.Fatalf("vhost tidak dinonaktifkan: %v", files)
+	}
+	if !fr.has("usermod -L -e 1 u1003") || !fr.has("systemctl reload nginx") {
+		t.Errorf("perintah suspend kurang: %v", fr.calls)
+	}
+	// Diulang (idempoten): tetap sukses.
+	if _, err := e.Do(context.Background(), hostingReq(agent.ActionSuspend)); err != nil {
+		t.Fatalf("suspend ulang gagal: %v", err)
+	}
+
+	if _, err := e.Do(context.Background(), hostingReq(agent.ActionUnsuspend)); err != nil {
+		t.Fatal(err)
+	}
+	if !files[conf] || files[conf+".suspended"] {
+		t.Fatalf("vhost tidak diaktifkan lagi: %v", files)
+	}
+	if !fr.has("usermod -U -e  u1003") {
+		t.Errorf("akun tidak dibuka: %v", fr.calls)
+	}
+}
+
+func TestHostingTerminate(t *testing.T) {
+	fr := &fakeRunner{}
+	e, files := newLifecycleExec(fr)
+	if _, err := e.Do(context.Background(), hostingReq(agent.ActionTerminate)); err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 0 {
+		t.Errorf("vhost masih ada: %v", files)
+	}
+	if !fr.has("userdel -r -f u1003") {
+		t.Errorf("user tidak dihapus: %v", fr.calls)
+	}
+	// User sudah tidak ada (percobaan ulang): sukses tanpa userdel.
+	fr2 := &fakeRunner{failOn: "id -u"}
+	e2, _ := newLifecycleExec(fr2)
+	if _, err := e2.Do(context.Background(), hostingReq(agent.ActionTerminate)); err != nil {
+		t.Fatalf("terminate ulang gagal: %v", err)
+	}
+	if fr2.has("userdel") {
+		t.Error("userdel tidak boleh dijalankan untuk user yang sudah tidak ada")
+	}
+}
+
+func TestVPSLifecycle(t *testing.T) {
+	cases := map[string]string{
+		agent.ActionSuspend:   "incus stop tp-vps-3 --timeout 30",
+		agent.ActionUnsuspend: "incus start tp-vps-3",
+		agent.ActionTerminate: "incus delete tp-vps-3 --force",
+	}
+	for action, want := range cases {
+		fr := &fakeRunner{}
+		e, _ := newExec(fr)
+		if _, err := e.Do(context.Background(), agent.Request{Action: action, VMName: "tp-vps-3"}); err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+		if !fr.has(want) {
+			t.Errorf("%s: perintah %q tidak dijalankan (%v)", action, want, fr.calls)
+		}
+	}
+}
+
+func TestLifecycleValidation(t *testing.T) {
+	bad := []agent.Request{
+		{Action: agent.ActionSuspend},
+		{Action: agent.ActionSuspend, VMName: "tp-vps-3", Username: "u1003", Domain: "a.test"},
+		{Action: agent.ActionTerminate, Username: "root", Domain: "a.test"},
+		{Action: agent.ActionTerminate, Username: "u1003", Domain: "a.test; rm -rf /"},
+		{Action: agent.ActionUnsuspend, VMName: "tp-vps-3 && reboot"},
+	}
+	for _, r := range bad {
+		if err := r.Validate(); err == nil {
+			t.Errorf("request %+v seharusnya ditolak", r)
+		}
+	}
+}

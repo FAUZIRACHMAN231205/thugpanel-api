@@ -31,6 +31,10 @@ type Service struct {
 	// ExpiryGrace: invoice baru dibatalkan setelah due_date + grace, supaya
 	// pembayaran di detik terakhir yang notifikasinya telat tetap tercatat.
 	ExpiryGrace time.Duration
+	// RenewalPayDays: invoice perpanjangan masih boleh dibayar sampai
+	// due_date + sekian hari (= batas suspend + batas terminate, tahap 9).
+	// Membayar invoice overdue akan membuka kembali layanan yang di-suspend.
+	RenewalPayDays int
 }
 
 // Payment dikirim ke frontend untuk membuka popup Snap.
@@ -41,12 +45,18 @@ type Payment struct {
 	ExpiresAt   time.Time `json:"expires_at"`
 }
 
+// payUntil: batas bayar. Layanan baru (pending): sebelum due_date.
+// Perpanjangan (active/suspended): boleh telat sampai sebelum layanan dihapus.
+const payUntil = `(CASE WHEN sv.status IN ('active', 'suspended')
+	THEN i.due_date + INTERVAL ? DAY ELSE i.due_date END)`
+
 type invoiceForPay struct {
 	ID            uint64         `db:"id"`
 	InvoiceNumber string         `db:"invoice_number"`
 	Total         string         `db:"total_amount"`
 	Status        string         `db:"status"`
 	DueDate       time.Time      `db:"due_date"`
+	PayUntil      time.Time      `db:"pay_until"`
 	MinutesLeft   int64          `db:"minutes_left"`
 	UserName      string         `db:"user_name"`
 	UserEmail     string         `db:"user_email"`
@@ -63,21 +73,21 @@ func (s *Service) CreateForInvoice(ctx context.Context, invoiceNumber string) (*
 	var inv invoiceForPay
 	err := s.DB.GetContext(ctx, &inv, `
 		SELECT i.id, i.invoice_number, i.total_amount, i.status, i.due_date,
-		       TIMESTAMPDIFF(MINUTE, NOW(), i.due_date) AS minutes_left,
+		       `+payUntil+` AS pay_until, TIMESTAMPDIFF(MINUTE, NOW(), `+payUntil+`) AS minutes_left,
 		       u.name AS user_name, u.email AS user_email, u.phone AS user_phone,
 		       p.id AS product_id, p.name AS product_name
 		FROM invoices i
 		JOIN users u ON u.id = i.user_id
 		JOIN services sv ON sv.id = i.service_id
 		JOIN products p ON p.id = sv.product_id
-		WHERE i.invoice_number = ?`, invoiceNumber)
+		WHERE i.invoice_number = ?`, s.RenewalPayDays, s.RenewalPayDays, invoiceNumber)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrInvoiceNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	if inv.Status != "unpaid" || inv.MinutesLeft < 1 {
+	if (inv.Status != "unpaid" && inv.Status != "overdue") || inv.MinutesLeft < 1 {
 		return nil, ErrInvoiceNotOpen
 	}
 
@@ -131,10 +141,10 @@ func (s *Service) CreateForInvoice(ctx context.Context, invoiceNumber string) (*
 	if _, err := s.DB.ExecContext(ctx, `
 		INSERT INTO transactions (invoice_id, gateway, reference_id, payment_url, amount, status, expires_at)
 		VALUES (?, 'midtrans', ?, ?, ?, 'pending', ?)`,
-		inv.ID, orderID, snap.RedirectURL, inv.Total, inv.DueDate); err != nil {
+		inv.ID, orderID, snap.RedirectURL, inv.Total, inv.PayUntil); err != nil {
 		return nil, fmt.Errorf("simpan transaksi: %w", err)
 	}
-	return &Payment{OrderID: orderID, Token: snap.Token, RedirectURL: snap.RedirectURL, ExpiresAt: inv.DueDate}, nil
+	return &Payment{OrderID: orderID, Token: snap.Token, RedirectURL: snap.RedirectURL, ExpiresAt: inv.PayUntil}, nil
 }
 
 // ---- Status untuk FE-Billing ----

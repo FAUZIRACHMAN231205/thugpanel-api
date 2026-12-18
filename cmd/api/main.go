@@ -18,6 +18,7 @@ import (
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/admin"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/agent"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/auth"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/billing"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/checkout"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/client"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/config"
@@ -85,7 +86,8 @@ func main() {
 	if cfg.MidtransSigningKey == "" {
 		log.Println("PERINGATAN: MIDTRANS_SIGNATURE_KEY kosong, semua webhook Midtrans akan ditolak")
 	}
-	payments := &payment.Service{DB: db, Midtrans: mt, ExpiryGrace: 15 * time.Minute}
+	payments := &payment.Service{DB: db, Midtrans: mt, ExpiryGrace: 15 * time.Minute,
+		RenewalPayDays: cfg.SuspendAfterDays + cfg.TerminateAfterDays}
 	paymentH := &handler.PaymentHandler{Service: payments}
 
 	checkoutH := &handler.CheckoutHandler{
@@ -127,6 +129,14 @@ func main() {
 	worker := &provision.Worker{DB: db, Agents: agents, Box: box,
 		IPPool: cfg.VPSIPPool, SSHPortMin: cfg.SSHPortMin, SSHPortMax: cfg.SSHPortMax}
 	go worker.Run(bgCtx, cfg.ProvisionInterval)
+	// Tagihan bulanan: invoice perpanjangan, overdue, suspend, terminate, unsuspend.
+	billingW := &billing.Worker{DB: db, Agents: agents,
+		RenewDaysBefore: cfg.RenewDaysBefore, SuspendAfterDays: cfg.SuspendAfterDays,
+		TerminateAfterDays: cfg.TerminateAfterDays}
+	if clientSvc.Databases != nil {
+		billingW.Databases = clientSvc.Databases
+	}
+	go billingW.Run(bgCtx, cfg.BillingInterval)
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(mw.CSRF)

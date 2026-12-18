@@ -40,6 +40,12 @@ const (
 	ActionStopVPS       = "stop_vps"
 	ActionRestartVPS    = "restart_vps"
 	ActionCreateHosting = "create_hosting"
+
+	// Tahap 9: siklus tagihan. Berlaku untuk VPS (isi VMName) ATAU akun
+	// hosting (isi Username + Domain), tidak boleh keduanya.
+	ActionSuspend   = "suspend"
+	ActionUnsuspend = "unsuspend"
+	ActionTerminate = "terminate"
 )
 
 // Request: satu perintah ke agent. Field yang dipakai tergantung Action.
@@ -120,6 +126,22 @@ func (r Request) Validate() error {
 		}
 		if !passwordRe.MatchString(r.RootPassword) {
 			return bad("root_password")
+		}
+	case ActionSuspend, ActionUnsuspend, ActionTerminate:
+		switch {
+		case r.VMName != "" && r.Username == "" && r.Domain == "":
+			if !vmNameRe.MatchString(r.VMName) {
+				return bad("vm_name")
+			}
+		case r.VMName == "" && r.Username != "":
+			if !usernameRe.MatchString(r.Username) {
+				return bad("username")
+			}
+			if len(r.Domain) > 253 || !domainRe.MatchString(r.Domain) {
+				return bad("domain")
+			}
+		default:
+			return fmt.Errorf("aksi %s butuh vm_name (VPS) atau username+domain (hosting)", r.Action)
 		}
 	case ActionCreateHosting:
 		if !usernameRe.MatchString(r.Username) {
