@@ -35,6 +35,12 @@ func (Mock) Exec(_ context.Context, req Request) (Result, error) {
 		cmd = "incus init " + OSImages[req.OSImage] + " " + req.VMName
 	case ActionCreateHosting:
 		cmd = "useradd -m " + req.Username + " && vhost " + req.Domain
+	case ActionSuspend, ActionUnsuspend, ActionTerminate:
+		target := req.VMName
+		if target == "" {
+			target = req.Username + " " + req.Domain
+		}
+		cmd = req.Action + " " + target
 	}
 	return Result{Command: cmd, Output: "[mock] ok"}, nil
 }

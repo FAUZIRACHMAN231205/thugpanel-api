@@ -55,6 +55,12 @@ type Config struct {
 	SSHPortMin        int      // rentang port forward SSH VPS
 	SSHPortMax        int
 	ProvisionInterval time.Duration // jeda worker memeriksa layanan berstatus provisioning
+
+	// Siklus tagihan (tahap 9)
+	BillingInterval    time.Duration
+	RenewDaysBefore    int // invoice perpanjangan dibuat sekian hari sebelum jatuh tempo
+	SuspendAfterDays   int // suspend sekian hari setelah jatuh tempo jika belum dibayar
+	TerminateAfterDays int // terminate sekian hari setelah suspend
 }
 
 // Load membaca file .env (jika ada) lalu mengisi Config dari environment.
@@ -113,6 +119,14 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("VPS_SSH_PORTS: %w", err)
 	}
 	cfg.ProvisionInterval = time.Duration(getInt("PROVISION_INTERVAL_SECONDS", 15)) * time.Second
+
+	cfg.BillingInterval = time.Duration(getInt("BILLING_INTERVAL_SECONDS", 60)) * time.Second
+	cfg.RenewDaysBefore = getInt("RENEW_DAYS_BEFORE", 7)
+	cfg.SuspendAfterDays = getInt("SUSPEND_AFTER_DAYS", 3)
+	cfg.TerminateAfterDays = getInt("TERMINATE_AFTER_DAYS", 14)
+	if cfg.RenewDaysBefore < 1 || cfg.SuspendAfterDays < 1 || cfg.TerminateAfterDays < 1 || cfg.BillingInterval < time.Second {
+		return nil, fmt.Errorf("RENEW_DAYS_BEFORE, SUSPEND_AFTER_DAYS, TERMINATE_AFTER_DAYS, BILLING_INTERVAL_SECONDS harus >= 1")
+	}
 	return cfg, nil
 }
 

@@ -124,6 +124,22 @@ ke IP server API saja (atau lewat VPN/WireGuard).
 
 Catatan: hosting baru melayani file statis (HTTP). PHP-FPM per user dan SSL belum.
 
+## Tagihan bulanan (tahap 9)
+
+Worker `internal/billing` berjalan tiap `BILLING_INTERVAL_SECONDS` (default 60):
+
+| Kapan | Yang terjadi |
+|---|---|
+| `RENEW_DAYS_BEFORE` (7) hari sebelum `next_due_date` | Invoice perpanjangan `unpaid` dibuat (harga produk saat itu, jatuh tempo akhir hari `next_due_date`) |
+| Lewat jatuh tempo | Invoice -> `overdue` (masih bisa dibayar lewat `POST /api/invoices/{nomor}/pay`) |
+| `SUSPEND_AFTER_DAYS` (3) hari setelah jatuh tempo | Agent `suspend`: VPS di-stop, akun hosting dikunci + vhost dinonaktifkan; service -> `suspended` |
+| Dibayar (webhook) | `next_due_date` maju 1 bulan dari jatuh tempo invoice; service yang `suspended` dibuka lagi (`unsuspend`) oleh worker |
+| `TERMINATE_AFTER_DAYS` (14) hari setelah suspend | Agent `terminate`: container / user + vhost dihapus, database pelanggan di-drop, IP & port VPS dilepas, invoice -> `cancelled`; service -> `terminated` (slot kembali) |
+
+Aksi agent dicatat di `provisioning_logs`; kalau gagal dicoba lagi setelah 5 menit
+(`GET /api/admin/logs?failed=1`). Invoice pembelian pertama tidak ikut aturan ini:
+yang tidak dibayar tetap dibatalkan oleh loop kedaluwarsa (tahap 5).
+
 ## Format respons
 
 Semua endpoint: `{"success": bool, "data": ..., "error": {"code": "...", "message": "..."} | null}`

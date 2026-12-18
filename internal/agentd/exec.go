@@ -11,6 +11,7 @@ package agentd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -64,9 +65,11 @@ type Executor struct {
 	SELinux      bool // jalankan chcon untuk public_html (Rocky Linux)
 	DryRun       bool // jangan tulis file
 
-	// Untuk tes; nil = os.WriteFile / os.Remove / time.Sleep.
+	// Untuk tes; nil = os.WriteFile / os.Remove / os.Rename / os.Stat / time.Sleep.
 	WriteFile  func(path string, data []byte, perm os.FileMode) error
 	RemoveFile func(path string) error
+	RenameFile func(from, to string) error
+	Exists     func(path string) bool
 	Sleep      func(time.Duration)
 
 	mu sync.Mutex // satu aksi dalam satu waktu: cukup untuk 2 VPS + 50 hosting
@@ -131,6 +134,12 @@ func (e *Executor) Do(ctx context.Context, req agent.Request) (agent.Result, err
 		err = e.createVPS(s, req)
 	case agent.ActionCreateHosting:
 		err = e.createHosting(s, req)
+	case agent.ActionSuspend, agent.ActionUnsuspend, agent.ActionTerminate:
+		if req.VMName != "" {
+			err = e.lifecycleVPS(s, req.Action, req.VMName)
+		} else {
+			err = e.lifecycleHosting(s, req.Action, req.Username, req.Domain)
+		}
 	}
 	return s.result(), err
 }
@@ -330,4 +339,102 @@ func (e *Executor) createHosting(s *step, r agent.Request) error {
 		_ = s.run("", "userdel", "-r", r.Username)
 	}
 	return err
+}
+
+// ---- Siklus tagihan (tahap 9): suspend / unsuspend / terminate ----
+//
+// Semua aksi dibuat idempoten: aman diulang kalau percobaan sebelumnya
+// berhenti di tengah jalan (worker akan mencoba lagi).
+
+func (e *Executor) lifecycleVPS(s *step, action, vm string) error {
+	in := e.incus()
+	switch action {
+	case agent.ActionSuspend:
+		return e.stop(s, "stop", vm)
+	case agent.ActionUnsuspend:
+		return s.run("", in, "start", vm)
+	default: // terminate: hapus container beserta disk-nya
+		return s.run("", in, "delete", vm, "--force")
+	}
+}
+
+func (e *Executor) confPaths(domain string) (active, suspended string) {
+	confDir := e.NginxConfDir
+	if confDir == "" {
+		confDir = "/etc/nginx/conf.d"
+	}
+	active = filepath.ToSlash(filepath.Join(confDir, domain+".conf"))
+	// Nginx hanya memuat *.conf, jadi akhiran lain = situs mati.
+	return active, active + ".suspended"
+}
+
+func (e *Executor) lifecycleHosting(s *step, action, user, domain string) error {
+	active, suspended := e.confPaths(domain)
+	switch action {
+	case agent.ActionSuspend:
+		// Kunci password dan jadikan akun kedaluwarsa (menolak login SSH/key).
+		if err := s.run("", "usermod", "-L", "-e", "1", user); err != nil {
+			return err
+		}
+		if err := e.renameFile(s, active, suspended); err != nil {
+			return err
+		}
+	case agent.ActionUnsuspend:
+		if err := s.run("", "usermod", "-U", "-e", "", user); err != nil {
+			return err
+		}
+		if err := e.renameFile(s, suspended, active); err != nil {
+			return err
+		}
+	default: // terminate
+		e.removeFile(active)
+		e.removeFile(suspended)
+		s.out.WriteString("# hapus " + active + "\n")
+		if err := s.reloadNginx(); err != nil {
+			return err
+		}
+		// -f: tetap hapus walau user masih punya proses; -r: hapus home.
+		// Kalau user sudah tidak ada (percobaan ulang), userdel gagal: cek dulu.
+		if _, err := e.Run.Run(s.ctx, "", "id", "-u", user); err != nil {
+			s.out.WriteString("# user " + user + " sudah tidak ada\n")
+			return nil
+		}
+		return s.run("", "userdel", "-r", "-f", user)
+	}
+	return s.reloadNginx()
+}
+
+func (s *step) reloadNginx() error {
+	if err := s.run("", "nginx", "-t"); err != nil {
+		return err
+	}
+	return s.run("", "systemctl", "reload", "nginx")
+}
+
+// renameFile memindahkan vhost. Kalau sumber tidak ada tetapi tujuan sudah
+// ada, berarti aksi ini sudah pernah berhasil: dianggap sukses.
+func (e *Executor) renameFile(s *step, from, to string) error {
+	s.out.WriteString("# pindah " + from + " -> " + to + "\n")
+	if e.DryRun {
+		return nil
+	}
+	rename := os.Rename
+	if e.RenameFile != nil {
+		rename = e.RenameFile
+	}
+	err := rename(from, to)
+	if err != nil && errors.Is(err, os.ErrNotExist) {
+		if e.exists(to) {
+			return nil
+		}
+	}
+	return err
+}
+
+func (e *Executor) exists(path string) bool {
+	if e.Exists != nil {
+		return e.Exists(path)
+	}
+	_, err := os.Stat(path)
+	return err == nil
 }
