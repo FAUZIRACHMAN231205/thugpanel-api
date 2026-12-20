@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -57,7 +58,7 @@ func main() {
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   cfg.CORSOrigins,
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", auth.CSRFHeader},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", auth.CSRFHeader, "X-Local-Dev-Role"},
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
@@ -67,7 +68,7 @@ func main() {
 
 	users := &repository.UserRepository{DB: db}
 	tokens := &auth.TokenService{Secret: cfg.JWTSecret, AccessTTL: cfg.AccessTTL}
-	authMW := &mw.Auth{Tokens: tokens, Users: users}
+	authMW := &mw.Auth{Tokens: tokens, Users: users, AllowLocalRoleSwitch: cfg.AllowLocalRoleSwitch}
 
 	products := &handler.ProductHandler{Repo: &repository.ProductRepository{DB: db}}
 	authH := &handler.AuthHandler{
@@ -90,11 +91,6 @@ func main() {
 		RenewalPayDays: cfg.SuspendAfterDays + cfg.TerminateAfterDays}
 	paymentH := &handler.PaymentHandler{Service: payments}
 
-	checkoutH := &handler.CheckoutHandler{
-		Service:  &checkout.Service{DB: db, BaseDomain: cfg.BaseDomain, InvoiceTTL: cfg.InvoiceTTL},
-		Payments: payments,
-	}
-
 	box, err := secretbox.New(cfg.EncryptionKey)
 	if err != nil {
 		log.Fatalf("APP_ENCRYPTION_KEY: %v", err)
@@ -105,6 +101,11 @@ func main() {
 		log.Println("agent: mode http (endpoint & secret dari tabel servers)")
 	} else {
 		log.Println("PERINGATAN: AGENT_MODE=mock, VPS/hosting tidak dibuat sungguhan")
+	}
+	products.Agents = agents
+	checkoutH := &handler.CheckoutHandler{
+		Service:  &checkout.Service{DB: db, BaseDomain: cfg.BaseDomain, InvoiceTTL: cfg.InvoiceTTL, Agents: agents},
+		Payments: payments,
 	}
 
 	clientSvc := &client.Service{DB: db, Agents: agents, Box: box}
@@ -119,7 +120,7 @@ func main() {
 		log.Println("PERINGATAN: HOSTING_DB_DSN kosong, fitur buat/hapus database pelanggan nonaktif")
 	}
 	clientH := &handler.ClientHandler{Service: clientSvc}
-	adminH := &handler.AdminHandler{Service: &admin.Service{DB: db}}
+	adminH := &handler.AdminHandler{Service: &admin.Service{DB: db}, Agents: agents}
 
 	// Pekerjaan latar: batalkan invoice yang lewat jatuh tempo tiap menit.
 	bgCtx, stopBackground := context.WithCancel(context.Background())
@@ -159,9 +160,14 @@ func main() {
 			// Client (semua query difilter user_id dari token)
 			r.Get("/services", clientH.ListServices)
 			r.Get("/services/{id}", clientH.GetService)
+			r.Put("/services/{id}/php-version", clientH.SetPHPVersion)
 			r.Get("/services/{id}/databases", clientH.ListDatabases)
 			r.Post("/services/{id}/databases", clientH.CreateDatabase)
 			r.Delete("/services/{id}/databases/{dbId}", clientH.DeleteDatabase)
+			r.Get("/services/{id}/domains", clientH.ListDomains)
+			r.Post("/services/{id}/domains", clientH.CreateDomain)
+			r.Post("/services/{id}/domains/{domainId}/verify", clientH.VerifyDomain)
+			r.Delete("/services/{id}/domains/{domainId}", clientH.DeleteDomain)
 			r.Post("/services/{id}/power", clientH.Power)
 			r.Get("/services/{id}/vps/root-password", clientH.RootPassword)
 			r.Get("/invoices", clientH.ListInvoices)
@@ -171,7 +177,10 @@ func main() {
 				r.Use(mw.RequireRole("admin"))
 				r.Get("/overview", adminH.Overview)
 				r.Get("/users", adminH.ListUsers)
+				r.Get("/users/{id}/services", adminH.ListClientServices)
 				r.Patch("/users/{id}/status", adminH.SetUserStatus)
+				r.Post("/services/{id}/terminate", adminH.TerminateService)
+				r.Post("/services/{id}/provisioning-retry", adminH.RetryProvisioning)
 				r.Get("/servers", adminH.ListServers)
 				r.Get("/products", adminH.ListProducts)
 				r.Put("/products/{id}", adminH.UpdateProduct)
@@ -190,7 +199,7 @@ func main() {
 	})
 
 	srv := &http.Server{
-		Addr:              ":" + cfg.AppPort,
+		Addr:              net.JoinHostPort(cfg.AppHost, cfg.AppPort),
 		Handler:           r,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
@@ -199,7 +208,7 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("API jalan di http://localhost:%s", cfg.AppPort)
+		log.Printf("API jalan di http://%s", net.JoinHostPort(cfg.AppHost, cfg.AppPort))
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("server: %v", err)
 		}
