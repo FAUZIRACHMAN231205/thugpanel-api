@@ -21,6 +21,7 @@ import (
 
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/agent"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/auth"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/capacity"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/secretbox"
 )
 
@@ -66,6 +67,7 @@ type job struct {
 	RAMMB       int    `db:"ram_mb"`
 	DiskGB      int    `db:"disk_gb"`
 	Shell       bool   `db:"shell_access"`
+	PHPVersion  string `db:"php_version"`
 }
 
 // RunOnce memproses semua service provisioning yang siap dicoba (berurutan).
@@ -80,14 +82,22 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 	jobs := []job{}
 	err := w.DB.SelectContext(ctx, &jobs, `
 		SELECT s.id, s.server_id, s.service_type, s.domain, s.system_username,
-		       p.name AS product_name, p.cpu_cores, p.ram_mb, p.disk_gb, p.shell_access
+		       p.name AS product_name, p.cpu_cores, p.ram_mb, p.disk_gb, p.shell_access, s.php_version
 		FROM services s
 		JOIN products p ON p.id = s.product_id
 		LEFT JOIN (
-			SELECT service_id, COUNT(*) AS failures, MAX(created_at) AS last_failure
-			FROM provisioning_logs
-			WHERE action IN ('create_vps', 'create_hosting') AND is_success = 0
-			GROUP BY service_id
+			SELECT a.service_id, COUNT(*) AS failures, MAX(a.created_at) AS last_failure
+			FROM provisioning_logs a
+			LEFT JOIN (
+				SELECT service_id, MAX(id) AS retry_id
+				FROM provisioning_logs
+				WHERE action = 'retry_provisioning' AND is_success = 1
+				GROUP BY service_id
+			) r ON r.service_id = a.service_id
+			WHERE a.action IN ('create_vps', 'create_hosting')
+			  AND a.is_success = 0
+			  AND a.id > COALESCE(r.retry_id, 0)
+			GROUP BY a.service_id
 		) f ON f.service_id = s.id
 		WHERE s.status = 'provisioning'
 		  AND COALESCE(f.failures, 0) < ?
@@ -120,8 +130,15 @@ func (w *Worker) provision(ctx context.Context, j job) error {
 
 	var req agent.Request
 	action := agent.ActionCreateHosting
+	var cl agent.Client
+	var err error
 	if j.ServiceType == "vps" {
 		action = agent.ActionCreateVPS
+		cl, err = w.vpsCapacityClient(ctx, j)
+		if err != nil {
+			_ = w.logResult(ctx, j.ServiceID, action, agent.Result{}, err)
+			return err
+		}
 		r, err := w.vpsRequest(ctx, j)
 		if err != nil {
 			// Belum sempat memanggil agent (mis. IP habis): tetap dicatat
@@ -131,13 +148,15 @@ func (w *Worker) provision(ctx context.Context, j job) error {
 		}
 		req = r
 	} else {
-		req = agent.Request{Action: action, Username: j.Username, Domain: j.Domain, Shell: j.Shell}
+		req = agent.Request{Action: action, Username: j.Username, Domain: j.Domain, Shell: j.Shell, PHPVersion: j.PHPVersion}
 	}
 
-	cl, err := w.Agents.ForServer(ctx, j.ServerID)
-	if err != nil {
-		_ = w.logResult(ctx, j.ServiceID, action, agent.Result{}, err)
-		return err
+	if cl == nil {
+		cl, err = w.Agents.ForServer(ctx, j.ServerID)
+		if err != nil {
+			_ = w.logResult(ctx, j.ServiceID, action, agent.Result{}, err)
+			return err
+		}
 	}
 	res, agentErr := cl.Exec(ctx, req)
 	// Log pakai context baru: kalau ctx habis waktu, log tetap harus masuk.
@@ -161,11 +180,51 @@ func (w *Worker) provision(ctx context.Context, j job) error {
 			return err
 		}
 	}
+	phpState := "not_configured"
+	if action == agent.ActionCreateHosting {
+		phpState = "active"
+	}
 	if _, err := tx.ExecContext(logCtx,
-		`UPDATE services SET status = 'active' WHERE id = ? AND status = 'provisioning'`, j.ServiceID); err != nil {
+		`UPDATE services SET status = 'active', php_runtime_status = ? WHERE id = ? AND status = 'provisioning'`, phpState, j.ServiceID); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// vpsCapacityClient membaca kapasitas terbaru sebelum alokasi IP/port dan
+// create_vps. Kapasitas yang gagal dibaca atau di bawah headroom yang disepakati
+// dicatat sebagai kegagalan provisioning; service berbayar tetap menunggu retry.
+func (w *Worker) vpsCapacityClient(ctx context.Context, j job) (agent.Client, error) {
+	if w.Agents == nil {
+		return nil, errors.New("agent kapasitas VPS tidak dikonfigurasi")
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	cl, err := w.Agents.ForServer(probeCtx, j.ServerID)
+	if err != nil {
+		return nil, fmt.Errorf("agent kapasitas tidak tersedia: %w", err)
+	}
+	result, err := cl.Exec(probeCtx, agent.Request{Action: agent.ActionReadCapacity})
+	if err != nil {
+		return nil, fmt.Errorf("pengukuran kapasitas VPS gagal: %w", err)
+	}
+	if result.Capacity == nil {
+		return nil, errors.New("agent tidak mengirim pengukuran kapasitas VPS")
+	}
+	var reserve struct {
+		RAMMB  uint64 `db:"vps_ram_reserve_mb"`
+		DiskGB uint64 `db:"vps_storage_reserve_gb"`
+	}
+	if err := w.DB.GetContext(ctx, &reserve, `SELECT vps_ram_reserve_mb, vps_storage_reserve_gb FROM servers WHERE id=? AND is_active=TRUE`, j.ServerID); err != nil {
+		return nil, fmt.Errorf("kebijakan kapasitas server tidak tersedia: %w", err)
+	}
+	ok, reason := capacity.Supports(result.Capacity, time.Now(), uint64(j.RAMMB), uint64(j.DiskGB), reserve.RAMMB, reserve.DiskGB)
+	if !ok {
+		return nil, fmt.Errorf("%s: RAM bebas %d bytes, pool %s bebas %d bytes; kebutuhan paket+cadangan RAM %d MB, storage %d GB",
+			strings.ToUpper(reason), result.Capacity.RAMAvailableBytes, result.Capacity.StoragePool, result.Capacity.StorageFreeBytes,
+			uint64(j.RAMMB)+reserve.RAMMB, uint64(j.DiskGB)+reserve.DiskGB)
+	}
+	return cl, nil
 }
 
 // vpsRequest memakai baris vps_instances yang sudah ada (percobaan ulang)
