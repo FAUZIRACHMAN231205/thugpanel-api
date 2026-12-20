@@ -32,7 +32,7 @@ type Service struct {
 	// pembayaran di detik terakhir yang notifikasinya telat tetap tercatat.
 	ExpiryGrace time.Duration
 	// RenewalPayDays: invoice perpanjangan masih boleh dibayar sampai
-	// due_date + sekian hari (= batas suspend + batas terminate, tahap 9).
+	// due_date + sekian hari (= batas suspend + batas terminate, tahap 8).
 	// Membayar invoice overdue akan membuka kembali layanan yang di-suspend.
 	RenewalPayDays int
 }
