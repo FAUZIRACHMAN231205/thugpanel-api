@@ -9,6 +9,7 @@
 //	AGENT_VPS_SUBNET   default 10.10.10.0/24 (IP VPS wajib di sini)
 //	AGENT_SSH_PORTS    default 2201-2299
 //	AGENT_NGINX_CONF_DIR default /etc/nginx/conf.d
+//	INCUS_STORAGE_POOL  nama storage pool Incus yang dipakai dan diukur untuk VPS
 //	AGENT_SELINUX      true = chcon public_html (Rocky Linux dengan SELinux enforcing)
 package main
 
@@ -57,6 +58,7 @@ func main() {
 	ex := &agentd.Executor{
 		Run:          agentd.ExecRunner{},
 		Incus:        env("AGENT_INCUS_BIN", "incus"),
+		StoragePool:  os.Getenv("INCUS_STORAGE_POOL"),
 		NginxConfDir: env("AGENT_NGINX_CONF_DIR", "/etc/nginx/conf.d"),
 		VPSSubnet:    subnet,
 		SSHPortMin:   minPort,
