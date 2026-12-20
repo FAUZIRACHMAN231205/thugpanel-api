@@ -14,7 +14,9 @@ import (
 )
 
 type Config struct {
-	AppPort string
+	AppHost              string
+	AppPort              string
+	AllowLocalRoleSwitch bool
 
 	DBHost string
 	DBPort string
@@ -56,7 +58,7 @@ type Config struct {
 	SSHPortMax        int
 	ProvisionInterval time.Duration // jeda worker memeriksa layanan berstatus provisioning
 
-	// Siklus tagihan (tahap 9)
+	// Siklus layanan (tahap 8)
 	BillingInterval    time.Duration
 	RenewDaysBefore    int // invoice perpanjangan dibuat sekian hari sebelum jatuh tempo
 	SuspendAfterDays   int // suspend sekian hari setelah jatuh tempo jika belum dibayar
@@ -69,14 +71,22 @@ func Load() (*Config, error) {
 	_ = godotenv.Load() // .env opsional; di server bisa pakai env sistem
 
 	cfg := &Config{
-		AppPort: getEnv("APP_PORT", "8080"),
-		DBHost:  getEnv("DB_HOST", "127.0.0.1"),
-		DBPort:  getEnv("DB_PORT", "3306"),
-		DBUser:  os.Getenv("DB_USER"),
-		DBPass:  os.Getenv("DB_PASSWORD"),
-		DBName:  getEnv("DB_NAME", "server_db"),
+		AppHost:              getEnv("APP_HOST", "127.0.0.1"),
+		AppPort:              getEnv("APP_PORT", "8080"),
+		AllowLocalRoleSwitch: getEnv("ALLOW_LOCAL_ROLE_SWITCH", "false") == "true",
+		DBHost:               getEnv("DB_HOST", "127.0.0.1"),
+		DBPort:               getEnv("DB_PORT", "3306"),
+		DBUser:               os.Getenv("DB_USER"),
+		DBPass:               os.Getenv("DB_PASSWORD"),
+		DBName:               getEnv("DB_NAME", "thugpanel_db"),
 
 		CORSOrigins: splitList(getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://localhost:3001")),
+	}
+	if cfg.AllowLocalRoleSwitch {
+		ip := net.ParseIP(cfg.AppHost)
+		if ip == nil || !ip.IsLoopback() {
+			return nil, errors.New("ALLOW_LOCAL_ROLE_SWITCH hanya boleh dipakai jika APP_HOST adalah alamat loopback (127.0.0.1 atau ::1)")
+		}
 	}
 
 	if cfg.DBUser == "" {
@@ -91,6 +101,16 @@ func Load() (*Config, error) {
 	cfg.AccessTTL = time.Duration(getInt("ACCESS_TOKEN_MINUTES", 15)) * time.Minute
 	cfg.RefreshTTL = time.Duration(getInt("REFRESH_TOKEN_DAYS", 7)) * 24 * time.Hour
 	cfg.CookieSecure = getEnv("COOKIE_SECURE", "false") == "true"
+	if cfg.CookieSecure {
+		if len(cfg.CORSOrigins) == 0 {
+			return nil, fmt.Errorf("CORS_ALLOWED_ORIGINS wajib memuat origin frontend saat COOKIE_SECURE=true")
+		}
+		for _, origin := range cfg.CORSOrigins {
+			if origin == "*" || !strings.HasPrefix(origin, "https://") {
+				return nil, fmt.Errorf("COOKIE_SECURE=true mengharuskan setiap CORS_ALLOWED_ORIGINS memakai HTTPS dan tanpa wildcard")
+			}
+		}
+	}
 	cfg.BaseDomain = strings.ToLower(getEnv("BASE_DOMAIN", "thugpanel.test"))
 	cfg.InvoiceTTL = time.Duration(getInt("INVOICE_DUE_HOURS", 24)) * time.Hour
 	cfg.MidtransServerKey = os.Getenv("MIDTRANS_SERVER_KEY")
@@ -109,6 +129,17 @@ func Load() (*Config, error) {
 	if cfg.AgentMode != "mock" && cfg.AgentMode != "http" {
 		return nil, fmt.Errorf("AGENT_MODE harus mock atau http")
 	}
+	if cfg.MidtransProduction {
+		if !cfg.CookieSecure {
+			return nil, fmt.Errorf("COOKIE_SECURE=true wajib saat MIDTRANS_IS_PRODUCTION=true")
+		}
+		if cfg.AgentMode != "http" {
+			return nil, fmt.Errorf("AGENT_MODE=http wajib saat MIDTRANS_IS_PRODUCTION=true; mode mock tidak membuat layanan")
+		}
+		if cfg.MidtransServerKey == "" || cfg.MidtransSigningKey == "" {
+			return nil, fmt.Errorf("MIDTRANS_SERVER_KEY dan MIDTRANS_SIGNATURE_KEY wajib saat MIDTRANS_IS_PRODUCTION=true")
+		}
+	}
 	pool, err := ParseIPRange(getEnv("VPS_IP_POOL", "10.10.10.101-10.10.10.150"))
 	if err != nil {
 		return nil, fmt.Errorf("VPS_IP_POOL: %w", err)
@@ -120,7 +151,8 @@ func Load() (*Config, error) {
 	}
 	cfg.ProvisionInterval = time.Duration(getInt("PROVISION_INTERVAL_SECONDS", 15)) * time.Second
 
-	cfg.BillingInterval = time.Duration(getInt("BILLING_INTERVAL_SECONDS", 60)) * time.Second
+	// Periksa siklus layanan lebih sering agar permintaan terminasi manual segera diproses.
+	cfg.BillingInterval = time.Duration(getInt("BILLING_INTERVAL_SECONDS", 15)) * time.Second
 	cfg.RenewDaysBefore = getInt("RENEW_DAYS_BEFORE", 7)
 	cfg.SuspendAfterDays = getInt("SUSPEND_AFTER_DAYS", 3)
 	cfg.TerminateAfterDays = getInt("TERMINATE_AFTER_DAYS", 14)
