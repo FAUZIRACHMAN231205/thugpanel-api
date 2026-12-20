@@ -41,19 +41,21 @@ type DomainChallenge struct {
 }
 
 type domainService struct {
-	Status       string `db:"status"`
-	ServiceType  string `db:"service_type"`
-	PlatformHost string `db:"domain"`
-	ServerID     uint   `db:"server_id"`
-	Username     string `db:"system_username"`
-	MaxDomains   int    `db:"max_domains"`
+	Status           string `db:"status"`
+	ServiceType      string `db:"service_type"`
+	PlatformHost     string `db:"domain"`
+	ServerID         uint   `db:"server_id"`
+	Username         string `db:"system_username"`
+	PHPVersion       string `db:"php_version"`
+	PHPRuntimeStatus string `db:"php_runtime_status"`
+	MaxDomains       int    `db:"max_domains"`
 }
 
 func (c *Service) ownedDomainService(ctx context.Context, userID, serviceID uint64, q interface {
 	GetContext(context.Context, any, string, ...any) error
 }, lock bool) (*domainService, error) {
 	query := `
-		SELECT s.status, s.service_type, s.domain, s.server_id, s.system_username, p.max_domains
+		SELECT s.status, s.service_type, s.domain, s.server_id, s.system_username, s.php_version, s.php_runtime_status, p.max_domains
 		FROM services s JOIN products p ON p.id = s.product_id
 		WHERE s.id = ? AND s.user_id = ? AND s.status <> 'terminated'`
 	if lock {
@@ -155,6 +157,9 @@ func (c *Service) VerifyDomain(ctx context.Context, userID, serviceID, domainID 
 	if svc.Status != "active" {
 		return nil, ErrNotActive
 	}
+	if svc.PHPRuntimeStatus != "active" {
+		return nil, ErrPHPNotReady
+	}
 	var domain struct {
 		CustomDomain
 		TokenHash sql.NullString `db:"verification_token_hash"`
@@ -232,7 +237,7 @@ func (c *Service) VerifyDomain(ctx context.Context, userID, serviceID, domainID 
 	var result agent.Result
 	cl, agentErr := c.Agents.ForServer(ctx, svc.ServerID)
 	if agentErr == nil {
-		result, agentErr = cl.Exec(ctx, agent.Request{Action: agent.ActionAddVhost, Username: svc.Username, Domain: domain.Domain})
+		result, agentErr = cl.Exec(ctx, agent.Request{Action: agent.ActionAddVhost, Username: svc.Username, Domain: domain.Domain, PHPVersion: svc.PHPVersion})
 	}
 	logCtx, cancelLog := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelLog()
