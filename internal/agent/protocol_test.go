@@ -15,7 +15,9 @@ func TestValidate(t *testing.T) {
 	ok := []Request{
 		validVPS(),
 		{Action: ActionStartVPS, VMName: "tp-vps-1"},
-		{Action: ActionCreateHosting, Username: "u1003", Domain: "toko-budi.thugpanel.test", Shell: true},
+		{Action: ActionCreateHosting, Username: "u1003", Domain: "toko-budi.thugpanel.test", Shell: true, PHPVersion: "8.2"},
+		{Action: ActionAddVhost, Username: "u1003", Domain: "shop.example.test", PHPVersion: "8.5"},
+		{Action: ActionSetPHPVersion, Username: "u1003", Domain: "toko-budi.thugpanel.test", VhostDomains: []string{"shop.example.test"}, PHPVersion: "8.5"},
 	}
 	for _, r := range ok {
 		if err := r.Validate(); err != nil {
@@ -38,6 +40,7 @@ func TestValidate(t *testing.T) {
 		{Action: ActionCreateHosting, Username: "u1003", Domain: "a.test;\nserver{"},
 		{Action: ActionCreateHosting, Username: "u1003", Domain: "../etc/passwd"},
 		{Action: ActionCreateHosting, Username: "u1003", Domain: "localhost"},
+		{Action: ActionSetPHPVersion, Username: "u1003", Domain: "a.test", PHPVersion: "9.0"},
 	}
 	for i, r := range bad {
 		if err := r.Validate(); err == nil {
