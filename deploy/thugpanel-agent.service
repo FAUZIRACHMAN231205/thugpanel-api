@@ -8,6 +8,7 @@ Type=simple
 # Agent perlu root untuk useradd, incus, dan reload nginx.
 User=root
 EnvironmentFile=/etc/thugpanel-agent.env
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=/usr/local/bin/thugpanel-agent
 Restart=on-failure
 RestartSec=5
