@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 
@@ -26,8 +27,9 @@ func CurrentUser(r *http.Request) *repository.User {
 }
 
 type Auth struct {
-	Tokens *auth.TokenService
-	Users  *repository.UserRepository
+	Tokens               *auth.TokenService
+	Users                *repository.UserRepository
+	AllowLocalRoleSwitch bool
 }
 
 // Authenticate mewajibkan access token yang valid, dari cookie access_token
@@ -35,6 +37,33 @@ type Auth struct {
 // supaya akun yang di-suspend admin langsung tidak bisa akses.
 func (a *Auth) Authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Dev-only role selection. The API config refuses this mode on a
+		// non-loopback bind, and this request check refuses non-loopback peers.
+		if role := r.Header.Get("X-Local-Dev-Role"); role != "" && a.AllowLocalRoleSwitch {
+			host, _, err := net.SplitHostPort(r.RemoteAddr)
+			ip := net.ParseIP(host)
+			if err != nil || ip == nil || !ip.IsLoopback() {
+				httpx.Error(w, http.StatusForbidden, "LOCAL_ROLE_SWITCH_DENIED", "Pemilih role lokal hanya tersedia dari koneksi loopback")
+				return
+			}
+			if role != "admin" && role != "client" {
+				httpx.Error(w, http.StatusBadRequest, "LOCAL_ROLE_INVALID", "Role lokal harus admin atau client")
+				return
+			}
+			u, err := a.Users.FindFirstActiveByRole(r.Context(), role)
+			if errors.Is(err, repository.ErrNotFound) {
+				httpx.Error(w, http.StatusForbidden, "LOCAL_ROLE_UNAVAILABLE", "Tidak ada akun aktif untuk role lokal ini")
+				return
+			}
+			if err != nil {
+				log.Printf("auth: load local role user: %v", err)
+				httpx.Error(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Terjadi kesalahan server")
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey, u)))
+			return
+		}
+
 		token := ""
 		if c, err := r.Cookie(auth.AccessCookie); err == nil {
 			token = c.Value
