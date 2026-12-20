@@ -34,7 +34,13 @@ func (Mock) Exec(_ context.Context, req Request) (Result, error) {
 	case ActionCreateVPS:
 		cmd = "incus init " + OSImages[req.OSImage] + " " + req.VMName
 	case ActionCreateHosting:
-		cmd = "useradd -m " + req.Username + " && vhost " + req.Domain
+		cmd = "useradd -m " + req.Username + " && php-fpm-pool " + req.Username + " " + req.PHPVersion + " && vhost " + req.Domain
+	case ActionAddVhost:
+		cmd = "vhost-add " + req.Username + " " + req.Domain + " php" + req.PHPVersion
+	case ActionSetPHPVersion:
+		cmd = "php-fpm-pool-switch " + req.Username + " " + req.PHPVersion
+	case ActionRemoveVhost:
+		cmd = "vhost-remove " + req.Username + " " + req.Domain
 	case ActionSuspend, ActionUnsuspend, ActionTerminate:
 		target := req.VMName
 		if target == "" {
