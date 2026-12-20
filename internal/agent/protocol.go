@@ -31,7 +31,7 @@ const (
 	MaxSkew         = 60 * time.Second
 )
 
-// Aksi yang diizinkan (whitelist, sama dengan enum provisioning_logs.action).
+// Aksi yang diizinkan agent (subset dari enum provisioning_logs.action).
 // Agent TIDAK menerima perintah bebas: hanya aksi ini dengan parameter yang
 // lolos validasi ketat di bawah.
 const (
@@ -40,8 +40,12 @@ const (
 	ActionStopVPS       = "stop_vps"
 	ActionRestartVPS    = "restart_vps"
 	ActionCreateHosting = "create_hosting"
+	ActionAddVhost      = "add_vhost"
+	ActionRemoveVhost   = "remove_vhost"
+	ActionReadCapacity  = "read_capacity"
+	ActionSetPHPVersion = "set_php_version"
 
-	// Tahap 9: siklus tagihan. Berlaku untuk VPS (isi VMName) ATAU akun
+	// Siklus layanan Tahap 8. Berlaku untuk VPS (isi VMName) ATAU akun
 	// hosting (isi Username + Domain), tidak boleh keduanya.
 	ActionSuspend   = "suspend"
 	ActionUnsuspend = "unsuspend"
@@ -65,14 +69,29 @@ type Request struct {
 	// Shared hosting
 	Username string `json:"username,omitempty"`
 	Domain   string `json:"domain,omitempty"`
-	Shell    bool   `json:"shell,omitempty"`
+	// VhostDomains berisi domain kustom hosting yang ikut lifecycle layanan.
+	VhostDomains []string `json:"vhost_domains,omitempty"`
+	Shell        bool     `json:"shell,omitempty"`
+	PHPVersion   string   `json:"php_version,omitempty"`
 }
 
 // Result: hasil eksekusi. Command = ringkasan perintah TANPA data rahasia
 // (aman disimpan di provisioning_logs).
 type Result struct {
-	Command string `json:"command"`
-	Output  string `json:"output"`
+	Command  string            `json:"command"`
+	Output   string            `json:"output"`
+	Capacity *CapacitySnapshot `json:"capacity,omitempty"`
+}
+
+// CapacitySnapshot adalah pengukuran host dan pool Incus saat dibaca agent.
+// Angka ini hanya dipakai backend/admin; jangan kirim rincian ke katalog publik.
+type CapacitySnapshot struct {
+	RAMTotalBytes     uint64    `json:"ram_total_bytes"`
+	RAMAvailableBytes uint64    `json:"ram_available_bytes"`
+	StoragePool       string    `json:"storage_pool"`
+	StorageTotalBytes uint64    `json:"storage_total_bytes"`
+	StorageFreeBytes  uint64    `json:"storage_free_bytes"`
+	MeasuredAt        time.Time `json:"measured_at"`
 }
 
 // OSImages: os_image (di DB) -> image Incus. Hanya image di sini yang boleh.
@@ -127,10 +146,34 @@ func (r Request) Validate() error {
 		if !passwordRe.MatchString(r.RootPassword) {
 			return bad("root_password")
 		}
+	case ActionAddVhost, ActionRemoveVhost:
+		if !usernameRe.MatchString(r.Username) {
+			return bad("username")
+		}
+		if len(r.Domain) > 253 || !domainRe.MatchString(r.Domain) {
+			return bad("domain")
+		}
+		if r.Action == ActionAddVhost && !validPHPVersion(r.PHPVersion) {
+			return bad("php_version")
+		}
+	case ActionSetPHPVersion:
+		if !usernameRe.MatchString(r.Username) || len(r.Domain) > 253 || !domainRe.MatchString(r.Domain) || !validPHPVersion(r.PHPVersion) {
+			return bad("php_version")
+		}
+		seen := map[string]bool{r.Domain: true}
+		if len(r.VhostDomains) > 2 {
+			return bad("vhost_domains")
+		}
+		for _, domain := range r.VhostDomains {
+			if len(domain) > 253 || !domainRe.MatchString(domain) || seen[domain] {
+				return bad("vhost_domains")
+			}
+			seen[domain] = true
+		}
 	case ActionSuspend, ActionUnsuspend, ActionTerminate:
 		switch {
 		case r.VMName != "" && r.Username == "" && r.Domain == "":
-			if !vmNameRe.MatchString(r.VMName) {
+			if !vmNameRe.MatchString(r.VMName) || len(r.VhostDomains) != 0 {
 				return bad("vm_name")
 			}
 		case r.VMName == "" && r.Username != "":
@@ -140,20 +183,43 @@ func (r Request) Validate() error {
 			if len(r.Domain) > 253 || !domainRe.MatchString(r.Domain) {
 				return bad("domain")
 			}
+			seen := map[string]bool{r.Domain: true}
+			if len(r.VhostDomains) > 2 {
+				return bad("vhost_domains")
+			}
+			for _, domain := range r.VhostDomains {
+				if len(domain) > 253 || !domainRe.MatchString(domain) || seen[domain] {
+					return bad("vhost_domains")
+				}
+				seen[domain] = true
+			}
 		default:
 			return fmt.Errorf("aksi %s butuh vm_name (VPS) atau username+domain (hosting)", r.Action)
 		}
 	case ActionCreateHosting:
-		if !usernameRe.MatchString(r.Username) {
+		if !usernameRe.MatchString(r.Username) || len(r.VhostDomains) != 0 || !validPHPVersion(r.PHPVersion) {
 			return bad("username")
 		}
 		if len(r.Domain) > 253 || !domainRe.MatchString(r.Domain) {
 			return bad("domain")
 		}
+	case ActionReadCapacity:
+		if r.VMName != "" || r.Username != "" || r.Domain != "" || r.VhostDomains != nil || r.RootPassword != "" {
+			return bad("capacity_request")
+		}
 	default:
 		return fmt.Errorf("aksi %q tidak diizinkan", r.Action)
 	}
 	return nil
+}
+
+func validPHPVersion(version string) bool {
+	switch version {
+	case "8.2", "8.3", "8.4", "8.5":
+		return true
+	default:
+		return false
+	}
 }
 
 // ---- HMAC ----
