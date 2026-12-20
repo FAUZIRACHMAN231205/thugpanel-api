@@ -9,20 +9,22 @@ import (
 // ProductRow adalah satu baris hasil query katalog produk, sudah termasuk
 // hitungan slot dari server tempat produk itu berjalan.
 type ProductRow struct {
-	ID           uint    `db:"id"`
-	ServerID     uint    `db:"server_id"`
-	Type         string  `db:"type"`
-	Name         string  `db:"name"`
-	CPUCores     uint8   `db:"cpu_cores"`
-	RAMMB        uint    `db:"ram_mb"`
-	DiskGB       uint    `db:"disk_gb"`
-	BandwidthGB  uint    `db:"bandwidth_gb"`
-	MaxDatabases uint8   `db:"max_databases"`
-	MaxDomains   uint8   `db:"max_domains"`
-	ShellAccess  bool    `db:"shell_access"`
-	PriceMonthly float64 `db:"price_monthly"`
-	MaxSlots     int     `db:"max_slots"`
-	UsedSlots    int     `db:"used_slots"`
+	ID                  uint    `db:"id"`
+	ServerID            uint    `db:"server_id"`
+	Type                string  `db:"type"`
+	Name                string  `db:"name"`
+	CPUCores            uint8   `db:"cpu_cores"`
+	RAMMB               uint    `db:"ram_mb"`
+	DiskGB              uint    `db:"disk_gb"`
+	BandwidthGB         uint    `db:"bandwidth_gb"`
+	MaxDatabases        uint8   `db:"max_databases"`
+	MaxDomains          uint8   `db:"max_domains"`
+	ShellAccess         bool    `db:"shell_access"`
+	PriceMonthly        float64 `db:"price_monthly"`
+	MaxSlots            int     `db:"max_slots"`
+	UsedSlots           int     `db:"used_slots"`
+	VPSRAMReserveMB     int     `db:"vps_ram_reserve_mb"`
+	VPSStorageReserveGB int     `db:"vps_storage_reserve_gb"`
 }
 
 type ProductRepository struct {
@@ -36,14 +38,15 @@ type ProductRepository struct {
 //     status selain 'terminated'. Status 'pending' ikut dihitung supaya slot
 //     tidak terjual dua kali selama menunggu pembayaran.
 //
-// Catatan: slot dihitung per server + tipe, jadi dua produk VPS di server
-// yang sama berbagi kuota max_vps_slots yang sama.
+// Catatan: pilihan image/paket VPS pada server yang sama memakai kuota
+// max_vps_slots yang sama; batas saat ini satu instance VPS on-demand per server.
 const listActiveProducts = `
 SELECT
     p.id, p.server_id, p.type, p.name,
     p.cpu_cores, p.ram_mb, p.disk_gb, p.bandwidth_gb,
     p.max_databases, p.max_domains, p.shell_access, p.price_monthly,
     CASE p.type WHEN 'vps' THEN s.max_vps_slots ELSE s.max_hosting_slots END AS max_slots,
+    s.vps_ram_reserve_mb, s.vps_storage_reserve_gb,
     COALESCE(u.used, 0) AS used_slots
 FROM products p
 JOIN servers s ON s.id = p.server_id AND s.is_active = TRUE
