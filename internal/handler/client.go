@@ -46,6 +46,28 @@ func (h *ClientHandler) GetService(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, out)
 }
 
+// PUT /api/services/{id}/php-version body: {"version":"8.2"}
+func (h *ClientHandler) SetPHPVersion(w http.ResponseWriter, r *http.Request) {
+	id, ok := idParam(w, r, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		Version string `json:"version"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.Error(w, http.StatusBadRequest, "INVALID_JSON", "Format request tidak valid")
+		return
+	}
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(100 * time.Second))
+	version, err := h.Service.SetPHPVersion(r.Context(), middleware.CurrentUser(r).ID, id, req.Version)
+	if err != nil {
+		clientError(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]string{"php_version": version})
+}
+
 // GET /api/invoices
 func (h *ClientHandler) ListInvoices(w http.ResponseWriter, r *http.Request) {
 	out, err := h.Service.ListInvoices(r.Context(), middleware.CurrentUser(r).ID)
@@ -108,6 +130,76 @@ func (h *ClientHandler) DeleteDatabase(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
+// GET /api/services/{id}/domains
+func (h *ClientHandler) ListDomains(w http.ResponseWriter, r *http.Request) {
+	id, ok := idParam(w, r, "id")
+	if !ok {
+		return
+	}
+	out, err := h.Service.ListDomains(r.Context(), middleware.CurrentUser(r).ID, id)
+	if err != nil {
+		clientError(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, out)
+}
+
+// POST /api/services/{id}/domains body: {"domain":"example.com"}
+func (h *ClientHandler) CreateDomain(w http.ResponseWriter, r *http.Request) {
+	id, ok := idParam(w, r, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		Domain string `json:"domain"`
+	}
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.Error(w, http.StatusBadRequest, "INVALID_JSON", "Format request tidak valid")
+		return
+	}
+	out, err := h.Service.CreateDomain(r.Context(), middleware.CurrentUser(r).ID, id, req.Domain)
+	if err != nil {
+		clientError(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, out)
+}
+
+// POST /api/services/{id}/domains/{domainId}/verify
+func (h *ClientHandler) VerifyDomain(w http.ResponseWriter, r *http.Request) {
+	id, ok := idParam(w, r, "id")
+	if !ok {
+		return
+	}
+	domainID, ok := idParam(w, r, "domainId")
+	if !ok {
+		return
+	}
+	out, err := h.Service.VerifyDomain(r.Context(), middleware.CurrentUser(r).ID, id, domainID)
+	if err != nil {
+		clientError(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, out)
+}
+
+// DELETE /api/services/{id}/domains/{domainId}
+func (h *ClientHandler) DeleteDomain(w http.ResponseWriter, r *http.Request) {
+	id, ok := idParam(w, r, "id")
+	if !ok {
+		return
+	}
+	domainID, ok := idParam(w, r, "domainId")
+	if !ok {
+		return
+	}
+	if err := h.Service.DeleteDomain(r.Context(), middleware.CurrentUser(r).ID, id, domainID); err != nil {
+		clientError(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
 // POST /api/services/{id}/power  body: {"action": "start"|"stop"|"restart"}
 func (h *ClientHandler) Power(w http.ResponseWriter, r *http.Request) {
 	id, ok := idParam(w, r, "id")
@@ -162,6 +254,8 @@ func clientError(w http.ResponseWriter, err error) {
 	}
 	known := map[error]m{
 		client.ErrNotFound:          {http.StatusNotFound, "NOT_FOUND"},
+		client.ErrBadPHPVersion:     {http.StatusUnprocessableEntity, "PHP_VERSION_UNSUPPORTED"},
+		client.ErrPHPNotReady:       {http.StatusConflict, "PHP_RUNTIME_NOT_READY"},
 		client.ErrNotHosting:        {http.StatusConflict, "NOT_SHARED_HOSTING"},
 		client.ErrNotVPS:            {http.StatusConflict, "NOT_VPS"},
 		client.ErrNotActive:         {http.StatusConflict, "SERVICE_NOT_ACTIVE"},
@@ -172,14 +266,25 @@ func clientError(w http.ResponseWriter, err error) {
 		client.ErrVPSNotProvisioned: {http.StatusConflict, "VPS_NOT_READY"},
 		client.ErrAgentFailed:       {http.StatusBadGateway, "AGENT_FAILED"},
 		client.ErrDBNotConfigured:   {http.StatusServiceUnavailable, "FEATURE_NOT_CONFIGURED"},
+		client.ErrDomainLimit:       {http.StatusConflict, "DOMAIN_LIMIT_REACHED"},
+		client.ErrDomainExists:      {http.StatusConflict, "DOMAIN_EXISTS"},
+		client.ErrBadDomain:         {http.StatusUnprocessableEntity, "VALIDATION_ERROR"},
+		client.ErrDomainUnverified:  {http.StatusConflict, "DOMAIN_NOT_VERIFIED"},
+		client.ErrDomainExpired:     {http.StatusConflict, "DOMAIN_TOKEN_EXPIRED"},
+		client.ErrDomainDNS:         {http.StatusServiceUnavailable, "DNS_LOOKUP_FAILED"},
+		client.ErrDomainDeleting:    {http.StatusConflict, "DOMAIN_DELETING"},
 	}
 	for e, v := range known {
 		if errors.Is(err, e) {
 			msg := err.Error()
 			if e == client.ErrBadName {
 				msg = "Nama database 1-16 karakter: huruf kecil dan angka"
+			} else if e == client.ErrBadDomain {
+				msg = "Masukkan domain valid, misalnya example.com"
 			} else if e == client.ErrBadAction {
 				msg = "Aksi harus start, stop, atau restart"
+			} else if e == client.ErrBadPHPVersion {
+				msg = "Pilih versi PHP 8.2, 8.3, 8.4, atau 8.5"
 			} else {
 				msg = upperFirst(e.Error())
 			}
