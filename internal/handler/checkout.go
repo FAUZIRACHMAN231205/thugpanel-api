@@ -54,6 +54,10 @@ func (h *CheckoutHandler) Checkout(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusNotFound, "PRODUCT_NOT_FOUND", "Paket tidak ditemukan atau tidak aktif")
 	case errors.Is(err, checkout.ErrOutOfStock):
 		httpx.Error(w, http.StatusConflict, "OUT_OF_STOCK", "Maaf, slot paket ini sudah habis")
+	case errors.Is(err, checkout.ErrCapacityUnavailable):
+		httpx.Error(w, http.StatusServiceUnavailable, "CAPACITY_UNAVAILABLE", "Kapasitas VPS sedang tidak dapat dipastikan. Muat ulang katalog atau coba lagi nanti.")
+	case errors.Is(err, checkout.ErrCapacityInsufficient):
+		httpx.Error(w, http.StatusConflict, "CAPACITY_INSUFFICIENT", "Ruang host untuk VPS saat ini tidak mencukupi")
 	case errors.Is(err, checkout.ErrEmailTaken):
 		httpx.Error(w, http.StatusConflict, "EMAIL_TAKEN", "Email sudah terdaftar. Silakan login di ThugPanel")
 	case errors.Is(err, checkout.ErrDomainTaken):
