@@ -155,7 +155,7 @@ func (s *Service) HandleNotification(ctx context.Context, logID uint64, n Notifi
 			WHERE id = ? AND status = 'pending'`, t.ServiceID); err != nil {
 			return err
 		}
-		// Perpanjangan (tahap 9): jatuh tempo maju 1 bulan dari due_date
+		// Perpanjangan (tahap 8): jatuh tempo maju 1 bulan dari due_date
 		// invoice ini. Layanan yang di-suspend dibuka lagi oleh worker
 		// billing (memanggil agent di luar transaksi ini).
 		if err := exec(ctx, tx, `
