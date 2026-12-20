@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/agent"
 )
 
 var (
@@ -23,10 +25,141 @@ var (
 	ErrTargetAdmin  = errors.New("akun admin lain tidak bisa ditangguhkan dari panel")
 	ErrBadStatus    = errors.New("status harus active atau suspended")
 	ErrNothingToSet = errors.New("tidak ada data yang diubah")
+	ErrServiceState = errors.New("layanan tidak dapat diterminasi dari status saat ini")
+	ErrRetryState   = errors.New("layanan belum siap untuk retry provisioning")
+	ErrRetryQueued  = errors.New("retry provisioning sudah masuk antrean")
 )
 
 type Service struct {
 	DB *sqlx.DB
+}
+
+// RequestTermination memindahkan layanan yang bisa dihentikan ke antrean worker.
+// Layanan terminating menerima permintaan ulang secara idempoten.
+func (s *Service) RequestTermination(ctx context.Context, serviceID uint64) (string, error) {
+	tx, err := s.DB.BeginTxx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var status string
+	err = tx.GetContext(ctx, &status, `SELECT status FROM services WHERE id = ? FOR UPDATE`, serviceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if status == "terminating" {
+		return status, tx.Commit()
+	}
+	if status != "active" && status != "suspended" {
+		return "", ErrServiceState
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE services SET status = 'terminating' WHERE id = ?`, serviceID); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return "terminating", nil
+}
+
+// RequestProvisioningRetry mencatat permintaan retry admin sebagai marker audit.
+// Worker memulai hitung ulang batas otomatis setelah marker ini; log sebelumnya
+// tetap dipertahankan untuk audit.
+func (s *Service) RequestProvisioningRetry(ctx context.Context, adminID, serviceID uint64) error {
+	tx, err := s.DB.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var svc struct {
+		Status string `db:"status"`
+		Type   string `db:"service_type"`
+		Paid   bool   `db:"has_paid_invoice"`
+	}
+	err = tx.GetContext(ctx, &svc, `
+		SELECT s.status, s.service_type,
+		       EXISTS(SELECT 1 FROM invoices i WHERE i.service_id = s.id AND i.status = 'paid') AS has_paid_invoice
+		FROM services s WHERE s.id = ? FOR UPDATE`, serviceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if svc.Status != "provisioning" || !svc.Paid {
+		return ErrRetryState
+	}
+
+	var latest struct {
+		ID        uint64 `db:"id"`
+		Action    string `db:"action"`
+		IsSuccess bool   `db:"is_success"`
+	}
+	err = tx.GetContext(ctx, &latest, `
+		SELECT id, action, is_success FROM provisioning_logs
+		WHERE service_id = ? AND action IN ('create_vps', 'create_hosting')
+		ORDER BY id DESC LIMIT 1`, serviceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrRetryState
+	}
+	if err != nil {
+		return err
+	}
+	expectedAction := "create_hosting"
+	if svc.Type == "vps" {
+		expectedAction = "create_vps"
+	}
+	if latest.Action != expectedAction || latest.IsSuccess {
+		return ErrRetryState
+	}
+
+	var lastRetryID uint64
+	if err := tx.GetContext(ctx, &lastRetryID, `
+		SELECT COALESCE(MAX(id), 0) FROM provisioning_logs
+		WHERE service_id = ? AND action = 'retry_provisioning' AND is_success = 1`, serviceID); err != nil {
+		return err
+	}
+	if lastRetryID > latest.ID {
+		return ErrRetryQueued
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO provisioning_logs (service_id, action, command_executed, output_log, is_success)
+		VALUES (?, 'retry_provisioning', 'admin request', ?, TRUE)`,
+		serviceID, fmt.Sprintf("Retry manual diminta admin #%d; seluruh log percobaan sebelumnya dipertahankan.", adminID))
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+type ClientServiceRow struct {
+	ID        uint64    `db:"id" json:"id"`
+	Type      string    `db:"service_type" json:"service_type"`
+	Product   string    `db:"product_name" json:"product_name"`
+	Domain    string    `db:"domain" json:"domain"`
+	Status    string    `db:"status" json:"status"`
+	CreatedAt time.Time `db:"created_at" json:"created_at"`
+}
+
+func (s *Service) ListClientServices(ctx context.Context, userID uint64) ([]ClientServiceRow, error) {
+	var role string
+	err := s.DB.GetContext(ctx, &role, `SELECT role FROM users WHERE id = ?`, userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	rows := []ClientServiceRow{}
+	err = s.DB.SelectContext(ctx, &rows, `SELECT s.id, s.service_type, p.name AS product_name,
+		s.domain, s.status, s.created_at FROM services s JOIN products p ON p.id = s.product_id
+		WHERE s.user_id = ? ORDER BY s.id DESC`, userID)
+	return rows, err
 }
 
 // ---- Pagination ----
@@ -232,18 +365,22 @@ func (s *Service) SetUserStatus(ctx context.Context, adminID, userID uint64, sta
 // ---- Servers ----
 
 type ServerRow struct {
-	ID              uint      `db:"id" json:"id"`
-	Name            string    `db:"name" json:"name"`
-	IPAddress       string    `db:"ip_address" json:"ip_address"`
-	OSType          string    `db:"os_type" json:"os_type"`
-	WebServer       string    `db:"web_server" json:"web_server"`
-	AgentEndpoint   string    `db:"agent_endpoint" json:"agent_endpoint"`
-	MaxVPSSlots     int       `db:"max_vps_slots" json:"max_vps_slots"`
-	MaxHostingSlots int       `db:"max_hosting_slots" json:"max_hosting_slots"`
-	UsedVPSSlots    int       `db:"used_vps_slots" json:"used_vps_slots"`
-	UsedHosting     int       `db:"used_hosting_slots" json:"used_hosting_slots"`
-	IsActive        bool      `db:"is_active" json:"is_active"`
-	CreatedAt       time.Time `db:"created_at" json:"created_at"`
+	ID                  uint                    `db:"id" json:"id"`
+	Name                string                  `db:"name" json:"name"`
+	IPAddress           string                  `db:"ip_address" json:"ip_address"`
+	OSType              string                  `db:"os_type" json:"os_type"`
+	WebServer           string                  `db:"web_server" json:"web_server"`
+	AgentEndpoint       string                  `db:"agent_endpoint" json:"agent_endpoint"`
+	MaxVPSSlots         int                     `db:"max_vps_slots" json:"max_vps_slots"`
+	MaxHostingSlots     int                     `db:"max_hosting_slots" json:"max_hosting_slots"`
+	UsedVPSSlots        int                     `db:"used_vps_slots" json:"used_vps_slots"`
+	UsedHosting         int                     `db:"used_hosting_slots" json:"used_hosting_slots"`
+	VPSRAMReserveMB     int                     `db:"vps_ram_reserve_mb" json:"vps_ram_reserve_mb"`
+	VPSStorageReserveGB int                     `db:"vps_storage_reserve_gb" json:"vps_storage_reserve_gb"`
+	CapacityStatus      string                  `json:"capacity_status"`
+	Capacity            *agent.CapacitySnapshot `json:"capacity,omitempty"`
+	IsActive            bool                    `db:"is_active" json:"is_active"`
+	CreatedAt           time.Time               `db:"created_at" json:"created_at"`
 }
 
 // ListServers: slot terpakai dihitung sama seperti di checkout
@@ -252,7 +389,8 @@ func (s *Service) ListServers(ctx context.Context) ([]ServerRow, error) {
 	var rows []ServerRow
 	err := s.DB.SelectContext(ctx, &rows, `
 		SELECT sv.id, sv.name, sv.ip_address, sv.os_type, sv.web_server, sv.agent_endpoint,
-		       sv.max_vps_slots, sv.max_hosting_slots, sv.is_active, sv.created_at,
+		       sv.max_vps_slots, sv.max_hosting_slots, sv.vps_ram_reserve_mb, sv.vps_storage_reserve_gb,
+	       sv.is_active, sv.created_at,
 		       COALESCE(SUM(s.service_type = 'vps' AND s.status <> 'terminated'), 0) AS used_vps_slots,
 		       COALESCE(SUM(s.service_type = 'shared_hosting' AND s.status <> 'terminated'), 0) AS used_hosting_slots
 		FROM servers sv LEFT JOIN services s ON s.server_id = sv.id
@@ -338,7 +476,7 @@ func (u ProductUpdate) Validate() map[string]string {
 	checkInt("disk_gb", u.DiskGB, 1, 100000)
 	checkInt("bandwidth_gb", u.BandwidthGB, 1, 1000000)
 	checkInt("max_databases", u.MaxDatabases, 0, 255)
-	checkInt("max_domains", u.MaxDomains, 1, 255)
+	checkInt("max_domains", u.MaxDomains, 0, 255)
 	if u.PriceMonthly != nil {
 		p := *u.PriceMonthly
 		if p < 1000 || p > 100000000 || p != float64(int64(p)) {
