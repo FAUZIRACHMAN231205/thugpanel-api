@@ -3,7 +3,9 @@ package agentd
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -15,9 +17,11 @@ import (
 
 // fakeRunner mencatat perintah; failOn = awalan perintah yang dibuat gagal.
 type fakeRunner struct {
-	calls  []string
-	stdins []string
-	failOn string
+	calls          []string
+	stdins         []string
+	failOn         string
+	storageOutput  string
+	activeServices map[string]bool
 }
 
 func (f *fakeRunner) Run(_ context.Context, stdin, name string, args ...string) (string, error) {
@@ -26,6 +30,15 @@ func (f *fakeRunner) Run(_ context.Context, stdin, name string, args ...string) 
 	f.stdins = append(f.stdins, stdin)
 	if f.failOn != "" && strings.HasPrefix(line, f.failOn) {
 		return "boom\n", errors.New("exit status 1")
+	}
+	if strings.HasPrefix(line, "systemctl is-active --quiet ") {
+		service := strings.TrimPrefix(line, "systemctl is-active --quiet ")
+		if !f.activeServices[service] {
+			return "inactive\n", errors.New("inactive")
+		}
+	}
+	if strings.HasPrefix(line, "incus storage info ") && f.storageOutput != "" {
+		return f.storageOutput, nil
 	}
 	return "ok\n", nil
 }
@@ -39,18 +52,30 @@ func (f *fakeRunner) has(prefix string) bool {
 	return false
 }
 
-func newExec(r Runner) (*Executor, map[string]string) {
-	files := map[string]string{}
+func newExec(r Runner) (*Executor, map[string][]byte) {
+	files := map[string][]byte{}
 	_, subnet, _ := net.ParseCIDR("10.10.10.0/24")
 	return &Executor{
 		Run: r, VPSSubnet: subnet, SSHPortMin: 2201, SSHPortMax: 2299,
-		WriteFile:  func(p string, d []byte, _ os.FileMode) error { files[p] = string(d); return nil },
+		WriteFile:  func(p string, d []byte, _ os.FileMode) error { files[p] = append([]byte(nil), d...); return nil },
 		RemoveFile: func(p string) error { delete(files, p); return nil },
-		Sleep:      func(time.Duration) {},
+		ReadFile: func(p string) ([]byte, error) {
+			value, ok := files[p]
+			if !ok {
+				return nil, os.ErrNotExist
+			}
+			return append([]byte(nil), value...), nil
+		},
+		Exists: func(p string) bool { _, ok := files[p]; return ok },
+		Sleep:  func(time.Duration) {},
 	}, files
 }
 
 const pw = "RahasiaRoot_123456"
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func vpsReq() agent.Request {
 	return agent.Request{Action: agent.ActionCreateVPS, VMName: "tp-vps-3", OSImage: "debian-12", CPU: 2,
@@ -89,6 +114,55 @@ func TestCreateVPS(t *testing.T) {
 	}
 	if len(res.Command) > 255 {
 		t.Error("command harus muat di kolom VARCHAR(255)")
+	}
+}
+
+func TestReadCapacity(t *testing.T) {
+	fr := &fakeRunner{storageOutput: "Space used: 10000000000\nSpace total: 200000000000\n"}
+	e, _ := newExec(fr)
+	e.StoragePool = "pool-vps"
+	e.ReadFile = func(path string) ([]byte, error) {
+		if path != "/proc/meminfo" {
+			t.Fatalf("unexpected file: %s", path)
+		}
+		return []byte("MemTotal: 8000000 kB\nMemAvailable: 4096000 kB\n"), nil
+	}
+	res, err := e.Do(context.Background(), agent.Request{Action: agent.ActionReadCapacity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Capacity == nil {
+		t.Fatal("capacity result missing")
+	}
+	if res.Capacity.RAMTotalBytes != 8000000*1024 || res.Capacity.RAMAvailableBytes != 4096000*1024 {
+		t.Fatalf("unexpected RAM report: %+v", res.Capacity)
+	}
+	if res.Capacity.StoragePool != "pool-vps" || res.Capacity.StorageTotalBytes != 200000000000 || res.Capacity.StorageFreeBytes != 190000000000 {
+		t.Fatalf("unexpected storage report: %+v", res.Capacity)
+	}
+	if !fr.has("incus storage info pool-vps --bytes") {
+		t.Fatalf("storage pool not measured: %v", fr.calls)
+	}
+}
+
+func TestReadCapacityFailsClosedWithoutPool(t *testing.T) {
+	fr := &fakeRunner{}
+	e, _ := newExec(fr)
+	if _, err := e.Do(context.Background(), agent.Request{Action: agent.ActionReadCapacity}); err == nil {
+		t.Fatal("capacity must fail if pool is not configured")
+	}
+	if len(fr.calls) != 0 {
+		t.Fatalf("should not call Incus without configured pool: %v", fr.calls)
+	}
+}
+
+func TestParseStorageInfoSupportsIncusHumanReadableLabels(t *testing.T) {
+	used, free, total, err := parseStorageInfo("info:\n  space used: 10.00GiB\n  total space: 100.00GiB\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used != 10<<30 || free != 90<<30 || total != 100<<30 {
+		t.Fatalf("unexpected parsed storage values: used=%d free=%d total=%d", used, free, total)
 	}
 }
 
@@ -133,17 +207,19 @@ func TestPowerStopFallback(t *testing.T) {
 }
 
 func TestCreateHosting(t *testing.T) {
-	fr := &fakeRunner{}
+	fr := &fakeRunner{activeServices: map[string]bool{"thugpanel-php82-u1004.service": true}}
 	e, files := newExec(fr)
 	e.SELinux = true
-	req := agent.Request{Action: agent.ActionCreateHosting, Username: "u1004", Domain: "toko.thugpanel.test"}
+	req := agent.Request{Action: agent.ActionCreateHosting, Username: "u1004", Domain: "toko.thugpanel.test", PHPVersion: "8.2"}
 	if _, err := e.Do(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
 		"useradd -m -d /home/u1004 -s /sbin/nologin u1004",
 		"chmod 711 /home/u1004",
-		"chcon -R -t httpd_sys_content_t /home/u1004/public_html",
+		"chcon -R -t httpd_sys_rw_content_t /home/u1004/public_html",
+		"/opt/remi/php82/root/usr/sbin/php-fpm -t -y /etc/thugpanel/php-fpm/82/u1004.conf",
+		"systemctl enable --now thugpanel-php82-u1004.service",
 		"nginx -t",
 		"systemctl reload nginx",
 	} {
@@ -152,8 +228,14 @@ func TestCreateHosting(t *testing.T) {
 		}
 	}
 	conf := files["/etc/nginx/conf.d/toko.thugpanel.test.conf"]
-	if !strings.Contains(conf, "server_name toko.thugpanel.test;") || !strings.Contains(conf, "root /home/u1004/public_html;") {
+	if !strings.Contains(string(conf), "server_name toko.thugpanel.test;") || !strings.Contains(string(conf), "root /home/u1004/public_html;") || !strings.Contains(string(conf), "fastcgi_pass unix:/run/thugpanel-php82-u1004/u1004.sock;") || !strings.Contains(string(conf), "try_files $uri $uri/ /index.php?$query_string;") {
 		t.Errorf("vhost salah:\n%s", conf)
+	}
+	if _, exists := files["/home/u1004/public_html/index.php"]; !exists {
+		t.Fatal("halaman awal PHP tidak dibuat")
+	}
+	if _, exists := files["/home/u1004/public_html/index.html"]; !exists {
+		t.Fatal("fallback HTML harus tetap tersedia")
 	}
 
 	fr = &fakeRunner{failOn: "nginx -t"}
@@ -169,15 +251,78 @@ func TestCreateHosting(t *testing.T) {
 	}
 }
 
+func TestSetPHPVersionUpdatesRuntimeRouting(t *testing.T) {
+	fr := &fakeRunner{activeServices: map[string]bool{"thugpanel-php82-u1004.service": true}}
+	e, files := newExec(fr)
+	files["/etc/nginx/conf.d/toko.thugpanel.test.conf"] = []byte(NginxVhost("toko.thugpanel.test", "/home/u1004/public_html", "u1004", "8.2"))
+	files["/etc/thugpanel/php-fpm/82/u1004.pool.conf"] = []byte("old pool")
+	files["/etc/thugpanel/php-fpm/82/u1004.conf"] = []byte("old main")
+	files["/etc/systemd/system/thugpanel-php82-u1004.service"] = []byte("old unit")
+	_, err := e.Do(context.Background(), agent.Request{Action: agent.ActionSetPHPVersion, Username: "u1004", Domain: "toko.thugpanel.test", PHPVersion: "8.5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := files["/etc/nginx/conf.d/toko.thugpanel.test.conf"]
+	if !strings.Contains(string(conf), "/run/thugpanel-php85-u1004/u1004.sock") {
+		t.Fatalf("vhost tidak diarahkan ke PHP 8.5: %s", conf)
+	}
+	if _, ok := files["/etc/thugpanel/php-fpm/82/u1004.pool.conf"]; ok {
+		t.Fatal("pool PHP lama belum dibersihkan")
+	}
+	if !fr.has("systemctl enable --now thugpanel-php85-u1004.service") || !fr.has("systemctl disable --now thugpanel-php82-u1004.service") {
+		t.Fatal("unit target harus diaktifkan dan runtime lama dihentikan")
+	}
+	unit := string(files["/etc/systemd/system/thugpanel-php85-u1004.service"])
+	for _, bound := range []string{"MemoryMax=512M", "CPUQuota=25%", "TasksMax=16", "ProtectHome=read-only", "NoNewPrivileges=yes"} {
+		if !strings.Contains(unit, bound) {
+			t.Errorf("unit PHP tidak memiliki batas isolasi %q", bound)
+		}
+	}
+}
+
+func TestSetPHPVersionNginxFailureRestoresOldRouteAndLeavesNoNewRuntime(t *testing.T) {
+	fr := &fakeRunner{failOn: "nginx -t", activeServices: map[string]bool{"thugpanel-php82-u1004.service": true}}
+	e, files := newExec(fr)
+	old := []byte(NginxVhost("toko.thugpanel.test", "/home/u1004/public_html", "u1004", "8.2"))
+	files["/etc/nginx/conf.d/toko.thugpanel.test.conf"] = old
+	files["/etc/thugpanel/php-fpm/82/u1004.pool.conf"] = []byte("old pool")
+	files["/etc/thugpanel/php-fpm/82/u1004.conf"] = []byte("old main")
+	files["/etc/systemd/system/thugpanel-php82-u1004.service"] = []byte("old unit")
+	_, err := e.Do(context.Background(), agent.Request{Action: agent.ActionSetPHPVersion, Username: "u1004", Domain: "toko.thugpanel.test", PHPVersion: "8.5"})
+	if err == nil {
+		t.Fatal("kegagalan nginx seharusnya membatalkan pergantian runtime")
+	}
+	if string(files["/etc/nginx/conf.d/toko.thugpanel.test.conf"]) != string(old) {
+		t.Fatal("route PHP lama tidak dipulihkan")
+	}
+	for _, path := range []string{"/etc/thugpanel/php-fpm/85/u1004.pool.conf", "/etc/thugpanel/php-fpm/85/u1004.conf", "/etc/systemd/system/thugpanel-php85-u1004.service"} {
+		if _, exists := files[path]; exists {
+			t.Errorf("artefak runtime baru tertinggal setelah rollback: %s", path)
+		}
+	}
+	if string(files["/etc/thugpanel/php-fpm/82/u1004.pool.conf"]) != "old pool" {
+		t.Fatal("konfigurasi PHP lama berubah")
+	}
+}
+
 // End-to-end: HTTPClient (API) -> Server (agent) dengan HMAC.
 func TestServerWithClient(t *testing.T) {
 	secret := []byte("rahasia-agent-yang-panjangnya-32-karakter")
 	fr := &fakeRunner{}
 	e, _ := newExec(fr)
-	srv := httptest.NewServer((&Server{Verifier: &agent.Verifier{Secret: secret}, Exec: e}).Handler())
-	defer srv.Close()
+	handler := (&Server{Verifier: &agent.Verifier{Secret: secret}, Exec: e}).Handler()
+	clientHTTP := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, r)
+		return &http.Response{
+			StatusCode: recorder.Code,
+			Header:     recorder.Header(),
+			Body:       io.NopCloser(strings.NewReader(recorder.Body.String())),
+			Request:    r,
+		}, nil
+	})}
 
-	c := &agent.HTTPClient{Endpoint: srv.URL, Secret: secret}
+	c := &agent.HTTPClient{Endpoint: "http://agent.test", Secret: secret, HTTP: clientHTTP}
 	res, err := c.Exec(context.Background(), agent.Request{Action: agent.ActionRestartVPS, VMName: "tp-vps-2"})
 	if err != nil {
 		t.Fatal(err)
@@ -186,7 +331,7 @@ func TestServerWithClient(t *testing.T) {
 		t.Errorf("command = %q", res.Command)
 	}
 
-	bad := &agent.HTTPClient{Endpoint: srv.URL, Secret: []byte("secret-yang-salah-tapi-panjang-sekali!!")}
+	bad := &agent.HTTPClient{Endpoint: "http://agent.test", Secret: []byte("secret-yang-salah-tapi-panjang-sekali!!"), HTTP: clientHTTP}
 	_, err = bad.Exec(context.Background(), agent.Request{Action: agent.ActionStartVPS, VMName: "tp-vps-2"})
 	var ee *agent.ExecError
 	if !errors.As(err, &ee) || ee.Status != 401 {
@@ -200,19 +345,20 @@ func TestServerWithClient(t *testing.T) {
 	}
 }
 
-func newLifecycleExec(r Runner) (*Executor, map[string]bool) {
-	files := map[string]bool{"/etc/nginx/conf.d/toko.thugpanel.test.conf": true}
+func newLifecycleExec(r Runner) (*Executor, map[string][]byte) {
+	files := map[string][]byte{"/etc/nginx/conf.d/toko.thugpanel.test.conf": []byte("vhost")}
 	e, _ := newExec(r)
 	e.RenameFile = func(from, to string) error {
-		if !files[from] {
+		if files[from] == nil {
 			return os.ErrNotExist
 		}
+		data := append([]byte(nil), files[from]...)
 		delete(files, from)
-		files[to] = true
+		files[to] = data
 		return nil
 	}
 	e.RemoveFile = func(p string) error { delete(files, p); return nil }
-	e.Exists = func(p string) bool { return files[p] }
+	e.Exists = func(p string) bool { return files[p] != nil }
 	return e, files
 }
 
@@ -228,7 +374,7 @@ func TestHostingSuspendUnsuspend(t *testing.T) {
 	if _, err := e.Do(context.Background(), hostingReq(agent.ActionSuspend)); err != nil {
 		t.Fatal(err)
 	}
-	if files[conf] || !files[conf+".suspended"] {
+	if files[conf] != nil || files[conf+".suspended"] == nil {
 		t.Fatalf("vhost tidak dinonaktifkan: %v", files)
 	}
 	if !fr.has("usermod -L -e 1 u1003") || !fr.has("systemctl reload nginx") {
@@ -242,11 +388,11 @@ func TestHostingSuspendUnsuspend(t *testing.T) {
 	if _, err := e.Do(context.Background(), hostingReq(agent.ActionUnsuspend)); err != nil {
 		t.Fatal(err)
 	}
-	if !files[conf] || files[conf+".suspended"] {
+	if files[conf] == nil || files[conf+".suspended"] != nil {
 		t.Fatalf("vhost tidak diaktifkan lagi: %v", files)
 	}
-	if !fr.has("usermod -U -e  u1003") {
-		t.Errorf("akun tidak dibuka: %v", fr.calls)
+	if !fr.has("usermod -e  u1003") {
+		t.Errorf("kedaluwarsa suspend tidak dihapus: %v", fr.calls)
 	}
 }
 
