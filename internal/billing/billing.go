@@ -1,4 +1,4 @@
-// Package billing: siklus tagihan bulanan (tahap 9).
+// Package billing: siklus layanan dan tagihan bulanan (tahap 8).
 //
 // Worker ini berjalan berkala dan melakukan, berurutan:
 //
@@ -221,8 +221,8 @@ func (w *Worker) candidates(ctx context.Context, action string) ([]target, error
 			AND i.status = 'overdue' AND i.due_date < NOW() - INTERVAL ? DAY)`
 		args = []any{w.SuspendAfterDays}
 	case agent.ActionTerminate:
-		cond = `s.status = 'suspended' AND EXISTS (SELECT 1 FROM invoices i WHERE i.service_id = s.id
-			AND i.status = 'overdue' AND i.due_date < NOW() - INTERVAL ? DAY)`
+		cond = `(s.status = 'terminating' OR (s.status = 'suspended' AND EXISTS (SELECT 1 FROM invoices i WHERE i.service_id = s.id
+			AND i.status = 'overdue' AND i.due_date < NOW() - INTERVAL ? DAY)))`
 		args = []any{w.SuspendAfterDays + w.TerminateAfterDays}
 	case agent.ActionUnsuspend:
 		cond = `s.status = 'suspended' AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.service_id = s.id
@@ -263,11 +263,27 @@ func (w *Worker) apply(ctx context.Context, action string, t target) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
+	if action == agent.ActionTerminate {
+		// Tandai dulu sebelum side effect eksternal. Status ini tetap memakan slot,
+		// dan retry worker dapat melanjutkan cleanup setelah kegagalan.
+		_, err := w.DB.ExecContext(ctx, `UPDATE services SET status = 'terminating'
+			WHERE id = ? AND (status = 'suspended' OR status = 'terminating')`, t.ServiceID)
+		if err != nil {
+			return err
+		}
+	}
+
 	req := agent.Request{Action: action}
 	if t.ServiceType == "vps" {
 		req.VMName = t.VMName.String
 	} else {
 		req.Username, req.Domain = t.Username, t.Domain
+		if action == agent.ActionSuspend || action == agent.ActionUnsuspend || action == agent.ActionTerminate {
+			if err := w.DB.SelectContext(ctx, &req.VhostDomains,
+				`SELECT domain FROM service_domains WHERE service_id = ? AND status = 'active' ORDER BY id`, t.ServiceID); err != nil {
+				return fmt.Errorf("daftar domain kustom layanan %d: %w", t.ServiceID, err)
+			}
+		}
 	}
 
 	// VPS yang belum pernah berhasil dibuat tidak punya container: tidak ada
@@ -319,8 +335,7 @@ func (w *Worker) dropDatabases(ctx context.Context, serviceID uint64) error {
 		return nil
 	}
 	if w.Databases == nil {
-		log.Printf("billing: HOSTING_DB_DSN kosong, %d database service %d tidak dihapus", len(dbs), serviceID)
-		return nil
+		return fmt.Errorf("HOSTING_DB_DSN belum dikonfigurasi; %d database service %d belum dapat dihapus", len(dbs), serviceID)
 	}
 	for _, d := range dbs {
 		if err := w.Databases.Drop(ctx, d.Name, d.User); err != nil {
@@ -352,7 +367,8 @@ func (w *Worker) updateStatus(ctx context.Context, action string, serviceID uint
 		}
 	case agent.ActionTerminate:
 		qs = []string{
-			`UPDATE services SET status = 'terminated' WHERE id = ? AND status = 'suspended'`,
+			`UPDATE services SET status = 'terminated' WHERE id = ? AND status = 'terminating'`,
+			`DELETE FROM service_domains WHERE service_id = ?`,
 			// IP & port SSH VPS kembali ke pool.
 			`DELETE FROM vps_instances WHERE service_id = ?`,
 			`UPDATE invoices SET status = 'cancelled' WHERE service_id = ? AND status IN ('unpaid', 'overdue')`,
