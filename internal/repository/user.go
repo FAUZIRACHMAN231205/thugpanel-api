@@ -34,6 +34,21 @@ func (r *UserRepository) FindByID(ctx context.Context, id uint64) (*User, error)
 	return r.findOne(ctx, `SELECT `+userColumns+` FROM users WHERE id = ?`, id)
 }
 
+// FindFirstActiveByRole hanya dipakai untuk pemilih peran pengembangan lokal.
+// Untuk role client, utamakan akun yang memiliki layanan aktif agar alur UI
+// lokal dapat langsung menampilkan data layanan nyata.
+func (r *UserRepository) FindFirstActiveByRole(ctx context.Context, role string) (*User, error) {
+	if role != "admin" && role != "client" {
+		return nil, ErrNotFound
+	}
+	query := `SELECT u.id, u.name, u.email, u.password_hash, u.phone, u.role, u.status
+		FROM users u WHERE u.role = ? AND u.status = 'active'
+		ORDER BY CASE WHEN u.role = 'client' THEN
+			(SELECT COUNT(*) FROM services s WHERE s.user_id = u.id AND s.status = 'active')
+			ELSE 0 END DESC, u.id ASC LIMIT 1`
+	return r.findOne(ctx, query, role)
+}
+
 func (r *UserRepository) findOne(ctx context.Context, q string, arg any) (*User, error) {
 	var u User
 	if err := r.DB.GetContext(ctx, &u, q, arg); err != nil {
