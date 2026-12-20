@@ -4,7 +4,10 @@ package product
 import (
 	"fmt"
 	"strconv"
+	"time"
 
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/agent"
+	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/capacity"
 	"github.com/FAUZIRACHMAN231205/thugpanel-api/internal/repository"
 )
 
@@ -19,18 +22,19 @@ type Specs struct {
 }
 
 type Product struct {
-	ID             uint     `json:"id"`
-	Type           string   `json:"type"` // "vps" | "shared_hosting"
-	Name           string   `json:"name"`
-	PriceMonthly   float64  `json:"price_monthly"`
-	Specs          Specs    `json:"specs"`
-	Features       []string `json:"features"`
-	AvailableSlots int      `json:"available_slots"`
-	IsAvailable    bool     `json:"is_available"`
+	ID                 uint     `json:"id"`
+	Type               string   `json:"type"` // "vps" | "shared_hosting"
+	Name               string   `json:"name"`
+	PriceMonthly       float64  `json:"price_monthly"`
+	Specs              Specs    `json:"specs"`
+	Features           []string `json:"features"`
+	AvailableSlots     int      `json:"available_slots"`
+	IsAvailable        bool     `json:"is_available"`
+	AvailabilityReason string   `json:"availability_reason,omitempty"`
 }
 
-// FromRow membangun Product dari baris DB.
-func FromRow(r repository.ProductRow) Product {
+// FromRow membangun Product dari baris DB dan kapasitas yang baru dibaca agent.
+func FromRow(r repository.ProductRow, snapshot *agent.CapacitySnapshot) Product {
 	available := r.MaxSlots - r.UsedSlots
 	if available < 0 {
 		available = 0 // bisa terjadi kalau admin menurunkan kuota setelah ada layanan
@@ -44,16 +48,34 @@ func FromRow(r repository.ProductRow) Product {
 		MaxDomains:   r.MaxDomains,
 		ShellAccess:  r.ShellAccess,
 	}
-	return Product{
-		ID:             r.ID,
-		Type:           r.Type,
-		Name:           r.Name,
-		PriceMonthly:   r.PriceMonthly,
-		Specs:          specs,
-		Features:       Features(r.Type, specs),
-		AvailableSlots: available,
-		IsAvailable:    available > 0,
+	out := Product{
+		ID:                 r.ID,
+		Type:               r.Type,
+		Name:               r.Name,
+		PriceMonthly:       r.PriceMonthly,
+		Specs:              specs,
+		Features:           Features(r.Type, specs),
+		AvailableSlots:     available,
+		IsAvailable:        available > 0,
+		AvailabilityReason: capacity.ReasonAvailable,
 	}
+	if available == 0 {
+		out.AvailabilityReason = capacity.ReasonNoSlot
+	}
+	if r.Type == "vps" {
+		if available == 0 {
+			out.AvailabilityReason = capacity.ReasonNoSlot
+		} else {
+			ok, reason := capacity.Supports(snapshot, time.Now(), uint64(r.RAMMB), uint64(r.DiskGB),
+				uint64(r.VPSRAMReserveMB), uint64(r.VPSStorageReserveGB))
+			if !ok {
+				out.AvailableSlots = 0
+				out.IsAvailable = false
+				out.AvailabilityReason = reason
+			}
+		}
+	}
+	return out
 }
 
 // Features membuat daftar fitur siap tampil dari kolom spesifikasi.
