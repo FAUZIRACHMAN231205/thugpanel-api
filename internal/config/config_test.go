@@ -1,6 +1,8 @@
 package config
 
-import "testing"
+import (
+	"testing"
+)
 
 func TestParseIPRange(t *testing.T) {
 	ips, err := ParseIPRange("10.10.10.101-10.10.10.103")
@@ -22,5 +24,68 @@ func TestParsePortRange(t *testing.T) {
 		if _, _, err := ParsePortRange(bad); err == nil {
 			t.Errorf("%q seharusnya ditolak", bad)
 		}
+	}
+}
+
+func TestSecureCookieRequiresExplicitAllowedOrigins(t *testing.T) {
+	for key, value := range map[string]string{
+		"DB_USER": "app", "JWT_SECRET": "01234567890123456789012345678901",
+		"APP_ENCRYPTION_KEY": "abcdefghijklmnopqrstuvwxyz123456",
+	} {
+		t.Setenv(key, value)
+	}
+	t.Setenv("COOKIE_SECURE", "true")
+	t.Setenv("CORS_ALLOWED_ORIGINS", "https://billing.example.test,https://panel.example.test")
+	if _, err := Load(); err != nil {
+		t.Fatalf("secure HTTPS origins should be accepted: %v", err)
+	}
+
+	for _, origins := range []string{"", "*", "http://panel.example.test", "https://panel.example.test,*"} {
+		t.Setenv("CORS_ALLOWED_ORIGINS", origins)
+		if _, err := Load(); err == nil {
+			t.Errorf("secure cookies should reject CORS origins %q", origins)
+		}
+	}
+}
+
+func TestAppHostDefaultsToLoopback(t *testing.T) {
+	for key, value := range map[string]string{
+		"DB_USER": "app", "JWT_SECRET": "01234567890123456789012345678901",
+		"APP_ENCRYPTION_KEY": "abcdefghijklmnopqrstuvwxyz123456", "APP_HOST": "",
+	} {
+		t.Setenv(key, value)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AppHost != "127.0.0.1" {
+		t.Fatalf("default API bind host = %q, want loopback", cfg.AppHost)
+	}
+}
+
+func TestProductionPaymentRequiresSecureCookiesAndHTTPAgent(t *testing.T) {
+	for key, value := range map[string]string{
+		"DB_USER": "app", "JWT_SECRET": "01234567890123456789012345678901",
+		"APP_ENCRYPTION_KEY":     "abcdefghijklmnopqrstuvwxyz123456",
+		"MIDTRANS_IS_PRODUCTION": "true",
+		"MIDTRANS_SERVER_KEY":    "server-key",
+		"MIDTRANS_SIGNATURE_KEY": "signature-key",
+		"COOKIE_SECURE":          "false",
+		"CORS_ALLOWED_ORIGINS":   "https://billing.example.test,https://panel.example.test",
+		"AGENT_MODE":             "mock",
+	} {
+		t.Setenv(key, value)
+	}
+	if _, err := Load(); err == nil {
+		t.Fatal("production payments must reject insecure cookies and mock agent")
+	}
+	t.Setenv("COOKIE_SECURE", "true")
+	if _, err := Load(); err == nil {
+		t.Fatal("production payments must reject mock agent")
+	}
+	t.Setenv("AGENT_MODE", "http")
+	if _, err := Load(); err != nil {
+		t.Fatalf("secure production configuration should be accepted: %v", err)
 	}
 }
