@@ -21,7 +21,7 @@ Publik. Mengembalikan array produk aktif. Harga dan ketersediaan harus berasal d
   "id": 1,
   "type": "vps",
   "name": "VPS Ubuntu 24.04 LTS",
-  "price_monthly": 50000,
+  "price_monthly": 120000,
   "specs": {
     "cpu_cores": 2,
     "ram_mb": 1536,
@@ -32,13 +32,14 @@ Publik. Mengembalikan array produk aktif. Harga dan ketersediaan harus berasal d
     "shell_access": false
   },
   "features": ["2 vCPU", "1.5 GB RAM", "40 GB Disk", "500 GB Bandwidth", "Akses root"],
-  "available_slots": 2,
-  "is_available": true
+  "available_slots": 1,
+  "is_available": false,
+  "availability_reason": "capacity_unknown"
 }
 ```
 
 `type` saat ini `vps` atau `shared_hosting`. `shell_access`/`features` harus mencerminkan fitur yang memang ditawarkan; Web Terminal ditunda dari MVP.
-Kapasitas dihitung per server dan tipe layanan; dua produk VPS berbagi kuota slot VPS yang sama.
+Kapasitas dihitung per server dan tipe layanan; seluruh pilihan paket/image VPS berbagi satu slot. Maksimal satu instance VPS berjalan pada server pada satu waktu. VPS tidak dipre-create: API/worker baru membuat instance setelah pembayaran valid dan pemeriksaan kapasitas sebelum provisioning berhasil. Untuk VPS, API meminta pengukuran langsung dari agent. Paket hanya tersedia jika data berumur maksimal 30 detik, slot kosong, RAM dan storage pool Incus mencukupi setelah ditambah cadangan host (2 GiB RAM + 50 GiB storage). Angka kapasitas host tidak dikirim ke publik. `availability_reason` bernilai `no_slot`, `capacity_unknown`, atau `capacity_insufficient` saat paket VPS tidak tersedia.
 
 ### `POST /api/checkout`
 
@@ -55,7 +56,7 @@ Publik. Request:
 }
 ```
 
-`phone` opsional; kirim string kosong atau hilangkan bila tidak diisi. `project_name` dinormalisasi menjadi subdomain di bawah `BASE_DOMAIN`. Password 8–72 karakter; produk harus aktif dan masih memiliki slot.
+`phone` opsional; kirim string kosong atau hilangkan bila tidak diisi. `project_name` dinormalisasi menjadi subdomain di bawah `BASE_DOMAIN`. Password 8–72 karakter; produk harus aktif dan masih memiliki slot. Checkout VPS memeriksa kapasitas agent sebelum transaksi dan mengunci baris server untuk mencegah slot ganda; pesanan `pending` menahan slot sampai dibayar atau kedaluwarsa. Jika data kapasitas tidak bisa dipastikan, respons `503 CAPACITY_UNAVAILABLE`; jika ruang tak cukup, `409 CAPACITY_INSUFFICIENT`. Worker memeriksa ulang kapasitas setelah pembayaran dan sebelum alokasi IP/port serta pemanggilan `create_vps`. Kegagalan setelah lunas mempertahankan layanan `provisioning`, menulis log gagal, dan menunggu retry admin setelah kapasitas pulih.
 
 Sukses HTTP 201, `data` berisi:
 
@@ -66,7 +67,7 @@ Sukses HTTP 201, `data` berisi:
   "service_type": "vps",
   "domain": "proyek-saya.thugpanel.test",
   "invoice_number": "INV-202612-0001",
-  "total_amount": 50000,
+  "total_amount": 120000,
   "status": "unpaid",
   "due_date": "2026-12-19T12:00:00Z",
   "payment": {
@@ -113,7 +114,7 @@ Semua endpoint berikut memerlukan login; data klien dibatasi berdasarkan user da
 - `POST /api/services/{id}/power` dengan body `{"action":"start|stop|restart"}`
 - `GET /api/services/{id}/vps/root-password`
 
-Endpoint admin berada di `/api/admin/*`, memerlukan role `admin`, dan meliputi overview, users, servers, products, invoices, serta logs. Sumber route dan aturan otorisasi adalah `thugpanel-api/cmd/api/main.go`.
+Endpoint admin berada di `/api/admin/*`, memerlukan role `admin`, dan meliputi overview, users, servers, products, invoices, serta logs. `GET /api/admin/servers` menyertakan kebijakan cadangan dan hasil pengukuran live (`capacity_status`, RAM host, nama pool, total/free storage, dan `measured_at`); data ini khusus admin. `POST /api/admin/services/{id}/terminate` meminta terminasi layanan aktif/ditangguhkan dan mengembalikan `202` dengan status `terminating`; worker menjalankan cleanup agent, retry kegagalan, lalu menandai `terminated` setelah sukses. Status `terminating` tetap memakai slot. `POST /api/admin/services/{id}/provisioning-retry` mengantrekan retry layanan berstatus `provisioning` yang invoice-nya lunas dan pembuatan terakhirnya gagal; marker audit ditambahkan tanpa menghapus log lama. Satu retry memulai batch baru dengan batas otomatis tiga percobaan. Sumber route dan aturan otorisasi adalah `thugpanel-api/cmd/api/main.go`.
 
 ## Koneksi domain pelanggan untuk shared hosting
 
@@ -121,7 +122,13 @@ Pelanggan membeli/registrasi domain secara mandiri; harga Shared Hosting Pro Rp1
 
 Domain kustom dikelola melalui endpoint terautentikasi di atas; semua query dibatasi ke pemilik layanan dari token. `POST /api/services/{id}/domains` menerima `{"domain":"example.com"}` dan mengembalikan `id`, status `pending_verification`, `txt_name` (`_thugpanel-verify.example.com`), `txt_value`, dan `expires_at`. Token TXT hanya ditampilkan saat domain ditambahkan; database hanya menyimpan hash token. Pasang TXT tersebut di pengelola DNS domain, lalu panggil endpoint `/verify`. API memeriksa TXT, lalu agent memasang vhost ke document root layanan. Respons berstatus `active` hanya jika agent berhasil; kegagalan agent meninggalkan status `verified` yang dapat dicoba ulang. Jika TXT belum tersebar, API mengembalikan `DOMAIN_NOT_VERIFIED`. Kode berlaku 24 jam. Penghapusan domain aktif mengubah status ke `deleting`, menghapus vhost lewat agent, lalu menghapus row; jika agent gagal, status `deleting` dapat dicoba ulang.
 
-Fitur hanya menerima shared hosting aktif dan menerapkan kuota dari `products.max_domains`. Tahap ini memverifikasi kepemilikan domain dan menyimpan statusnya; pengaturan virtual host agar domain benar-benar melayani website masih menunggu integrasi agent/provisioning Tahap 8. Karena itu status `verified` berarti kepemilikan terbukti, bukan trafik domain sudah aktif.
+Fitur hanya menerima shared hosting aktif dan menerapkan kuota dari `products.max_domains`. API memverifikasi kepemilikan domain melalui TXT, lalu meminta agent memasang virtual host. Status `verified` berarti TXT terbukti dan vhost menunggu agent; status `active` hanya diberikan setelah pemasangan vhost berhasil. Penghapusan mengubah status ke `deleting` sampai agent berhasil menghapus vhost, baru kemudian baris domain dihapus. Kegagalan add/remove dicatat pada `provisioning_logs` dan dapat dicoba ulang.
+
+## Runtime PHP shared hosting
+
+- `PUT /api/services/{id}/php-version` body `{"version":"8.2"|"8.3"|"8.4"|"8.5"}` — hanya pemilik layanan shared hosting aktif. Agent menyiapkan pool dan unit systemd PHP-FPM per akun dengan batas cgroup, memvalidasi konfigurasi, mengalihkan vhost utama dan domain aktif ke socket versi baru, lalu API menyimpan versi setelah agent berhasil. Versi lama dideteksi dari konfigurasi Nginx aktual.
+- `GET /api/services/{id}` mengembalikan `php_version` dan `php_runtime_status` untuk shared hosting. Status `active` menandakan konfigurasi agent berhasil diterapkan; host tetap harus lolos acceptance sandbox sebelum fitur dipasarkan.
+- Log pergantian versi tercatat di `provisioning_logs` sebagai `set_php_version`. Versi dibatasi pada 8.2–8.5. Jika versi belum terpasang di host, aksi gagal dan versi tersimpan tidak berubah. Verifikasi domain custom mensyaratkan runtime PHP aktif agar agent tidak memasang vhost yang tidak punya socket siap.
 
 ## Asal data dan batas kemampuan
 
@@ -129,5 +136,5 @@ Fitur hanya menerima shared hosting aktif dan menerapkan kuota dari `products.ma
 - Shared Hosting Pro berharga Rp15.000/bulan, menyediakan 3 database dan kuota 2 domain kustom. Registrasi domain dibeli pelanggan sendiri; sistem tetap membuat subdomain layanan dari `project_name` di bawah `BASE_DOMAIN`.
 - Nomor telepon bersifat opsional di validator API.
 - API webhook yang diimplementasikan saat ini adalah Midtrans: `POST /api/webhooks/midtrans`.
-- Web Terminal, PHP-FPM per pengguna, SSL otomatis, file manager, DNS, email, backup, analytics, Xendit, dan DOKU bukan kemampuan MVP.
+- PHP-FPM per akun kini mempunyai implementasi source/API awal; belum boleh ditawarkan sampai migrasi dan acceptance test host sandbox lulus. SSL otomatis, file manager, DNS, email, backup, analytics, Xendit, dan DOKU belum tersedia.
 - `AGENT_MODE=mock` menyimulasikan hasil provisioning, bukan membuat resource host sungguhan.
