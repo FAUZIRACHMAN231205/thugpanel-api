@@ -85,12 +85,14 @@ type VPSInfo struct {
 
 type ServiceDetail struct {
 	ServiceSummary
-	SystemUsername string   `json:"system_username"`
-	HomeDirectory  *string  `json:"home_directory"`
-	ServerIP       string   `json:"server_ip"`
-	Specs          Specs    `json:"specs"`
-	DatabasesUsed  int      `json:"databases_used"`
-	VPS            *VPSInfo `json:"vps"` // null untuk shared hosting / VPS yang belum dibuat
+	SystemUsername   string   `json:"system_username"`
+	PHPVersion       string   `json:"php_version,omitempty"`
+	PHPRuntimeStatus string   `json:"php_runtime_status,omitempty"`
+	HomeDirectory    *string  `json:"home_directory"`
+	ServerIP         string   `json:"server_ip"`
+	Specs            Specs    `json:"specs"`
+	DatabasesUsed    int      `json:"databases_used"`
+	VPS              *VPSInfo `json:"vps"` // null untuk shared hosting / VPS yang belum dibuat
 }
 
 type Specs struct {
@@ -107,13 +109,15 @@ func (c *Service) GetService(ctx context.Context, userID, serviceID uint64) (*Se
 	var row struct {
 		ServiceSummary
 		Specs
-		SystemUsername string         `db:"system_username"`
-		HomeDirectory  sql.NullString `db:"home_directory"`
-		ServerIP       string         `db:"server_ip"`
-		DatabasesUsed  int            `db:"databases_used"`
+		SystemUsername   string         `db:"system_username"`
+		PHPVersion       string         `db:"php_version"`
+		PHPRuntimeStatus string         `db:"php_runtime_status"`
+		HomeDirectory    sql.NullString `db:"home_directory"`
+		ServerIP         string         `db:"server_ip"`
+		DatabasesUsed    int            `db:"databases_used"`
 	}
 	err := c.DB.GetContext(ctx, &row, `
-		SELECT `+summaryCols+`, s.system_username, s.home_directory, sv.ip_address AS server_ip,
+		SELECT `+summaryCols+`, s.system_username, s.php_version, s.php_runtime_status, s.home_directory, sv.ip_address AS server_ip,
 		       p.cpu_cores, p.ram_mb, p.disk_gb, p.bandwidth_gb, p.max_databases, p.max_domains, p.shell_access,
 		       (SELECT COUNT(*) FROM service_databases d WHERE d.service_id = s.id) AS databases_used
 		FROM services s
@@ -128,6 +132,10 @@ func (c *Service) GetService(ctx context.Context, userID, serviceID uint64) (*Se
 	}
 	d := &ServiceDetail{ServiceSummary: row.ServiceSummary, SystemUsername: row.SystemUsername,
 		ServerIP: row.ServerIP, Specs: row.Specs, DatabasesUsed: row.DatabasesUsed}
+	if row.ServiceType == "shared_hosting" {
+		d.PHPVersion = row.PHPVersion
+		d.PHPRuntimeStatus = row.PHPRuntimeStatus
+	}
 	if row.HomeDirectory.Valid {
 		d.HomeDirectory = &row.HomeDirectory.String
 	}
